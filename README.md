@@ -1,58 +1,232 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# SkyD v3
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Project console for a multi-disciplinary engineering firm. Turns the team's master Google Sheet (TSR catalogue, per-engineer task queues, NETWORKDAYS-based delay tracking) into a multi-user web app that anyone in the firm — admin, PM, finance, BD, engineer — can use directly.
 
-## About Laravel
+Built with **Laravel 12 + Blade + Alpine.js + Tailwind 4 + MySQL**.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+---
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## What it does
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- **Per-engineer queues** — every engineer sees a "My Queue" spreadsheet of every task assigned to them, with the same J / K / P / Q / R / S / T columns as the original sheet.
+- **Team queue** — admin/PM see one queue per employee, side by side, with drag-and-drop reordering that recomputes every downstream date in real time.
+- **Project workflow** — each project has a workflow built from a TSR (task type) catalogue, optionally seeded from a workflow template. Tasks gate on a prerequisite DAG; phases auto-open subtasks.
+- **Two-stage hour model** — client-promised hours (`K`) and engineer-actual hours (`Q` chain) are computed separately so case/priority changes don't leak project complexity to the client side, and vice versa.
+- **Case-change requests** — engineers can request a task be re-scoped (edit / redesign); admin or PM approves on `/approvals`.
+- **Delay tracking** — column **S** (delay to client) as percentage of working days, column **T** (delay to task) as ratio of task length. Both live-recompute when J / K / R / queue order change.
+- **Notifications** — task-opened, subtask-opened, case-request created / decided. Surfaced via the bell in the top bar.
+- **Working-hours calendar** — replaces `NETWORKDAYS.INTL("0000110")` and friends. Configurable workday window and weekend mask (defaults to Sun–Thu working week, Fri+Sat weekend — Omani schedule).
 
-## Learning Laravel
+---
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## The four-rule hour model
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+Defined in [`config/factors.php`](config/factors.php), applied by [`app/Services/FactorCalculator.php`](app/Services/FactorCalculator.php).
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+| Rule | Affects | Source | Values |
+|------|---------|--------|--------|
+| **R1 Case**      | Task time   | `workflow_tasks.case` | Normal 1.00 · edit 0.27 · redesign 0.79 |
+| **R2 Area**      | Task time   | `projects.area`       | 400 → 1.00 · 600 → 1.31 · 800 → 1.51 (linear interp) |
+| **R3 LOD**       | Task time   | `projects.lod`        | 200 → 0.84 · 300 → 1.00 · 400 → 1.15 |
+| **R4 Priority**  | Deadline    | `projects.priority` (cascades from `clients.priority`) | standard 1.00 · priority 0.80 · critical 0.65 |
 
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```
+K  (client hours, stored)    =  TSR.expect_hours × case × priority
+Actual h (derived live)      =  K × LOD × area × employee_hours_factor
+                             =  TSR × case × priority × LOD × area × employee_factor
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+- Column **K · Client h** = what the client was quoted. LOD and area never touch it.
+- Column **Actual h**     = the engineer's real workload. Recomputed live on the sheet and project pages.
+- Column **P · Client expec.** = `J + K` working hours.
+- Column **Q · Expected**      = chained across the assignee's queue, using actual h.
 
-## Contributing
+---
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Sheet columns (mirror the master Google Sheet)
 
-## Code of Conduct
+| Col | Field | What it represents |
+|-----|-------|--------------------|
+| J | `assigned_date` | Date this task entered the queue (editable) |
+| K | `expected_hours` | Client-promised hours — TSR × case × priority |
+| P | `client_expected_finish` | Client-quoted finish = J + K working hours |
+| Q | `actual_expected_finish` | Chained per-employee finish = previous task's (R or Q) + actual h |
+| R | `manual_override_finish` | Real delivery datetime, set when the engineer ships |
+| S | `delay_working_days` | NETWORKDAYS(P, R \|\| Q) − 1, rendered as % (1 day = 100%) |
+| T | derived live | (R − Q) × hoursPerDay ÷ K — null when R empty or method = "Client Meeting" |
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Yellow-tinted cells (J · K · R) are editable inline. P / Q / S / T recompute server-side on every save.
 
-## Security Vulnerabilities
+---
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Roles
+
+- **admin** — full control, employee management, drag-and-drop reorder of any queue.
+- **pm** — workflow management, queue reorder, case-request approvals.
+- **business developer / finance** — can pick the engineer for a task; can view all queues.
+- **engineer** — owns one queue; sees only their tasks; requests scope changes via `/approvals` flow.
+
+Users can hold a primary + extra roles (`user_roles` table). `User::hasRole('admin', 'pm', …)` is the only role check used throughout.
+
+---
+
+## Getting started
+
+### Prerequisites
+- **PHP 8.4+** (Composer enforces this)
+- **MySQL 8** (or compatible)
+- **Node 18+** for Vite / Tailwind 4
+- **Composer 2**
+
+### Install
+
+```bash
+git clone <repo> skydv3
+cd skydv3
+
+composer install
+npm install
+
+cp .env.example .env             # then edit DB credentials
+php artisan key:generate
+
+php artisan migrate --seed       # creates schema + sample data
+```
+
+### Run
+
+```bash
+# Terminal 1 — Laravel
+php artisan serve                # http://localhost:8000
+
+# Terminal 2 — Vite dev server
+npm run dev
+```
+
+The seeders create one admin, sample clients, a TSR catalogue, workflow templates, and a starter project. Log in with the admin email/password printed by `UserSeeder`.
+
+### Production build
+
+```bash
+npm run build
+php artisan migrate --force
+php artisan config:cache route:cache view:cache
+```
+
+---
+
+## Repository layout
+
+```
+app/
+  Http/Controllers/      Auth, Project, Client, TSR, Workflow, WorkflowTask, Subtask,
+                         TaskCaseRequest, Notification, User, WorkflowTemplate
+  Models/                client, Project, Workflow, WorkflowTask, Subtask, Tsr,
+                         User, UserRole, TaskCaseRequest, WorkflowTemplate, …
+  Notifications/         TaskOpened, SubtaskOpened, CaseRequestCreated, CaseRequestDecided
+  Services/
+    FactorCalculator.php   Single source of truth for R1-R4 math.
+    TaskScheduler.php      Computes P, Q, S, T; chains queues.
+    WorkingHoursCalendar.php  Replaces NETWORKDAYS / addWorkingHours.
+
+config/
+  factors.php            R1-R4 multipliers (edit here to retune the firm's model)
+  scheduling.php         Working hours, weekend mask, evaluation start
+
+database/
+  migrations/            23 migrations — full schema history
+  seeders/               Sample data (UserSeeder is the entry point)
+
+resources/views/
+  sheet.blade.php          /sheet — the queue (admin = all employees)
+  project-detail.blade.php /projects-page/{id} — workflow + diagram + subtasks
+  crm.blade.php            Lightweight CRM (clients × projects)
+  approvals.blade.php      Case-change request queue
+  templates.blade.php      Workflow template builder
+  tsr.blade.php            TSR catalogue + eligibility editor
+  employees.blade.php      User management (admin only)
+  components/              layout, page-hero
+```
+
+---
+
+## Common operations
+
+### Edit the factor multipliers
+
+Just edit [`config/factors.php`](config/factors.php). To re-cost existing tasks after a change:
+
+```bash
+php artisan tinker
+>>> App\Models\Project::all()->each->recomputeAfterFactorChange(['priority','lod','area']);
+```
+
+### Change the working week
+
+Edit [`config/scheduling.php`](config/scheduling.php):
+
+```php
+'workday_start_hour' => 9,
+'workday_end_hour'   => 17,
+'weekend_days'       => [5, 6],    // Carbon: 0=Sun … 6=Sat
+```
+
+### Cascade a client priority change to all their projects
+
+Already automatic — `ClientController::update` writes `priority` to every project under the client and triggers a re-schedule.
+
+### Reorder an engineer's queue
+
+Admin/PM only. On `/sheet`, drag a row by its handle (left margin). The endpoint is `POST /tasks/reorder` and accepts `{ assignee_id, task_ids[] }`.
+
+### Read the AI agent docs
+
+The internal architecture summary aimed at Claude / AI agents lives in [`CLAUDE.md`](CLAUDE.md). Useful as a quick reference for anyone, not just AI.
+
+---
+
+## Tech notes
+
+- **No SPA** — server-rendered Blade. Alpine handles only local UI state and `fetch` calls. Vite bundles CSS/JS.
+- **No queue worker required** — notifications use the `database` channel; the bell polls `/notifications` every 30 s.
+- **DB events drive the schedule** — `WorkflowTask::saved` triggers `TaskScheduler::recompute()` whenever a schedule field changes. `saveQuietly` inside the scheduler prevents recursion.
+- **Subtasks are sliced** — when a parent task's K changes, `Subtask::rebalanceFor` redistributes the hours equally across child subtasks.
+- **Working-hours math** — `WorkingHoursCalendar::addWorkingHours`, `workingDaysBetween`, `snap`. These replace the spreadsheet's `=NETWORKDAYS.INTL(...,"0000110")` literals.
+
+---
+
+## Routes (high level)
+
+```
+GET    /                            dashboard
+GET    /sheet                       per-engineer (or team) queue
+GET    /projects-page/{project}     workflow + tasks + subtasks
+GET    /crm  /clients-page  /tsr-page  /templates  /approvals  /employees
+
+apiResource projects | clients | tsrs | workflow-templates
+apiResource workflows (no index)
+
+POST   /tasks/reorder               admin/PM — drag-and-drop reorder
+PATCH  /tasks/{task}                full update (admin/PM) or own employee_status (engineer)
+POST   /tasks/{task}/start          admin/PM
+POST   /tasks/{task}/complete       admin/PM
+POST   /tasks/{task}/case-requests  engineer request flow
+POST   /case-requests/{id}/approve  admin/PM
+POST   /case-requests/{id}/reject   admin/PM
+
+POST   /tasks/{task}/subtasks       create subtask (admin/PM)
+PATCH  /subtasks/{subtask}          update (admin/PM/assignee)
+POST   /subtasks/{subtask}/complete
+
+GET    /notifications
+POST   /notifications/{id}/read
+POST   /notifications/read-all
+```
+
+---
 
 ## License
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Internal project. © Nafous Engineering Consultancy.
+
+Built on top of the [Laravel framework](https://laravel.com) (MIT).
