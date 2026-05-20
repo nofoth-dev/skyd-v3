@@ -100,21 +100,28 @@ class WorkflowTask extends Model
         // registered under it, materialize those subtasks automatically.
         // Engineers/admins never add subtasks by hand in the workflow.
         static::created(function (WorkflowTask $task) {
-            if (! $task->tsr_id) {
-                return;
+            if ($task->tsr_id) {
+                $subtaskTsrs = Tsr::where('parent_tsr_id', $task->tsr_id)
+                    ->where('kind', 'subtask')
+                    ->orderBy('name')
+                    ->get();
+                foreach ($subtaskTsrs as $i => $stsr) {
+                    Subtask::create([
+                        'task_id' => $task->id,
+                        'tsr_id'  => $stsr->id,
+                        'name'    => $stsr->name,
+                        'order'   => $i,
+                        'status'  => 'locked',
+                    ]);
+                }
             }
-            $subtaskTsrs = Tsr::where('parent_tsr_id', $task->tsr_id)
-                ->where('kind', 'subtask')
-                ->orderBy('name')
-                ->get();
-            foreach ($subtaskTsrs as $i => $stsr) {
-                Subtask::create([
-                    'task_id' => $task->id,
-                    'tsr_id'  => $stsr->id,
-                    'name'    => $stsr->name,
-                    'order'   => $i,
-                    'status'  => 'locked',
-                ]);
+
+            // A workflow that's already past `pending` won't re-run
+            // Workflow::start(). Without this, a task appended mid-workflow
+            // sits forever in `locked` even when nothing is gating it.
+            $workflow = $task->workflow()->first();
+            if ($workflow && $workflow->status !== 'pending') {
+                $task->openIfReady();
             }
         });
 
@@ -191,13 +198,36 @@ class WorkflowTask extends Model
     }
 
     /**
-     * Pure prerequisite DAG: a root task is ready as soon as every task it
-     * depends on is done. Subtasks open with their parent; they don't gate
-     * other root tasks.
+     * Ready when every gating task is done. Two regimes:
+     *
+     * - Explicit DAG: if this task has any `prerequisites` rows, those rows
+     *   are the *only* gate — pure DAG semantics, parallel branches allowed.
+     * - Sequential fallback: if no explicit prereqs are configured, treat the
+     *   immediately-previous task (by `order`, then `id`) in the same workflow
+     *   as an implicit prereq. This is what callers expect for workflows
+     *   composed by hand on /projects-page/{id} without a DAG template — they
+     *   read top-to-bottom and the next row should open when the previous is
+     *   marked done.
      */
     public function isReady(): bool
     {
-        return ! $this->prerequisites()->where('status', '!=', 'done')->exists();
+        if ($this->prerequisites()->exists()) {
+            return ! $this->prerequisites()->where('status', '!=', 'done')->exists();
+        }
+
+        $previous = static::where('workflow_id', $this->workflow_id)
+            ->where('id', '!=', $this->id)
+            ->where(function ($q) {
+                $q->where('order', '<', $this->order)
+                  ->orWhere(function ($q) {
+                      $q->where('order', $this->order)->where('id', '<', $this->id);
+                  });
+            })
+            ->orderByDesc('order')
+            ->orderByDesc('id')
+            ->first();
+
+        return ! $previous || $previous->status === 'done';
     }
 
     public function openIfReady(): bool
@@ -284,9 +314,14 @@ class WorkflowTask extends Model
                 'completed_at' => now(),
             ]);
 
-            // Open every dependent — DAG cascade.
-            foreach ($this->dependents()->where('status', 'locked')->get() as $dependent) {
-                $dependent->openIfReady();
+            // Cascade open. Iterate every locked task in the workflow rather
+            // than just `dependents()` so the sequential-fallback regime in
+            // isReady() (workflows with no explicit DAG, like ones built by
+            // hand on /projects-page/{id}) actually advances when the gating
+            // previous-by-order task lands. DAG workflows are unaffected —
+            // openIfReady honors the explicit prereqs.
+            foreach ($this->workflow?->tasks()->where('status', 'locked')->get() ?? [] as $sibling) {
+                $sibling->openIfReady();
             }
 
             $this->workflow?->refreshCompletion();

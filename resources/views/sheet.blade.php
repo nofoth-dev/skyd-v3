@@ -1,5 +1,6 @@
 @php
     use App\Models\WorkflowTask;
+    use App\Models\Subtask;
     use App\Models\User;
     use App\Services\FactorCalculator;
     use App\Services\TaskScheduler;
@@ -38,13 +39,9 @@
         ? 'Read-only roll-up — sorted by assigned date, grouped by assignee.'
         : 'Yellow cells are editable inputs (J · K · R). The rest — P · Q · S — recompute live as you save.';
 
-    $rows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests'])
+    $mainRows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
-        ->when($showAll, fn($q) => $q
-            ->whereNotNull('assigned_to')
-            // Group rows under each assignee so admins read the sheet per employee.
-            ->orderBy(User::select('name')->whereColumn('users.id', 'workflow_tasks.assigned_to')))
-        // queue_order (admin drag-and-drop) wins, then assigned_date, then id.
+        ->when($showAll, fn($q) => $q->whereNotNull('assigned_to'))
         ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
         ->orderBy('assigned_date')
         ->orderBy('id')
@@ -57,6 +54,10 @@
             $lodAreaFactor = $factor->complexityMultiplier($t);
             return [
                 'id'                     => $t->id,
+                'row_key'                => 't' . $t->id,
+                'is_subtask'             => false,
+                'parent_id'              => null,
+                'parent_name'            => null,
                 'status'                 => $t->status,
                 'employee_status'        => $t->employee_status,
                 'client'                 => $t->workflow?->project?->client?->name,
@@ -77,14 +78,83 @@
                 'actual_expected_finish' => optional($t->actual_expected_finish)?->format('Y-m-d H:i'),
                 'manual_override_finish' => optional($t->manual_override_finish)?->format('Y-m-d H:i'),
                 'delay_working_days'     => $t->delay_working_days,
-                // Column T — derived live; not stored.
                 'delay_to_task_ratio'    => $scheduler->delayToTaskRatio($t),
                 'assignee_id'            => $t->assigned_to,
-                // Only useful when showing "all" — adds the assignee column.
                 'assignee'               => $t->assignee?->name,
                 'assignee_role'          => $t->assignee?->role,
+                // Column O (KPI Point) and L (Expected Time) per the master-sheet
+                // formula. Server-side because the inputs (TSR baseline, project
+                // area, case factors) all live in PHP config.
+                'kpi_point'              => $factor->kpiPoint($t),
+                'expected_time_kpi'      => $factor->expectedTimeFromKpi($t),
             ];
         });
+
+    // Subtasks are the actual unit of work for any phase that has them. An
+    // engineer can be assigned a subtask without owning the parent main task
+    // (e.g., the PM owns the phase, the engineer owns one of its deliverables)
+    // — those rows would never surface without this second query. LOD/area
+    // come from the parent project; case/method come from the parent task.
+    $subRows = Subtask::with(['parent.workflow.project.client', 'parent.tsr', 'tsr', 'assignee'])
+        ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
+        ->when($showAll, fn($q) => $q->whereNotNull('assigned_to'))
+        ->orderBy('assigned_date')
+        ->orderBy('id')
+        ->get()
+        ->map(function (Subtask $s) use ($factor) {
+            $parent  = $s->parent;
+            $project = $parent?->workflow?->project;
+            $lodAreaFactor = $parent ? $factor->complexityMultiplier($parent) : 1.0;
+            return [
+                'id'                     => $s->id,
+                'row_key'                => 's' . $s->id,
+                'is_subtask'             => true,
+                'parent_id'              => $parent?->id,
+                'parent_name'            => $parent?->tsr?->name ?? $parent?->name,
+                'status'                 => $s->status,
+                'employee_status'        => $s->employee_status,
+                'client'                 => $project?->client?->name,
+                'condition'              => $project?->client?->priority,
+                'task'                   => $s->tsr?->name ?? $s->name,
+                'method'                 => $s->tsr?->method ?? $parent?->tsr?->method,
+                'lod'                    => $project?->lod,
+                'area'                   => $project?->area,
+                'case'                   => $parent?->case,
+                'pending_to_case'        => null,
+                'pending_reason'         => null,
+                'assigned_date'          => optional($s->assigned_date)?->format('Y-m-d'),
+                'queue_order'            => null,
+                'expected_hours'         => $s->expected_hours,
+                'employee_hours_factor'  => 1.0,
+                'lod_area_factor'        => round($lodAreaFactor, 4),
+                // Subtasks share their parent's P/Q/S/T chain — they don't
+                // own those values themselves.
+                'client_expected_finish' => null,
+                'actual_expected_finish' => null,
+                'manual_override_finish' => null,
+                'delay_working_days'     => null,
+                'delay_to_task_ratio'    => null,
+                'assignee_id'            => $s->assigned_to,
+                'assignee'               => $s->assignee?->name,
+                'assignee_role'          => $s->assignee?->role,
+                // KPI Point lives on the parent main task; show it on the
+                // subtask row for context but flag it as inherited.
+                'kpi_point'              => $parent ? $factor->kpiPoint($parent) : null,
+                'expected_time_kpi'      => $parent ? $factor->expectedTimeFromKpi($parent) : null,
+            ];
+        });
+
+    // Merge then sort to match the existing main-task ordering: queue_order
+    // (admin drag-and-drop) wins, then assigned_date, then id. Subtasks have
+    // no queue_order so they fall in with the unordered tail.
+    $rows = $mainRows->concat($subRows)
+        ->sortBy([
+            fn ($a, $b) => ($a['queue_order'] ?? PHP_INT_MAX) <=> ($b['queue_order'] ?? PHP_INT_MAX),
+            fn ($a, $b) => strcmp((string) ($a['assigned_date'] ?? '9999-12-31'), (string) ($b['assigned_date'] ?? '9999-12-31')),
+            fn ($a, $b) => ($a['is_subtask'] ? 1 : 0) <=> ($b['is_subtask'] ? 1 : 0),
+            fn ($a, $b) => $a['id'] <=> $b['id'],
+        ])
+        ->values();
 @endphp
 
 <x-layout heading="{{ $heading }}" subheading="{{ $subheading }}">
@@ -110,8 +180,20 @@
         @endif
     </x-page-hero>
 
-    <div class="mt-5 mb-3 flex items-center justify-end text-xs text-slate-500">
-        Inline edits autosave · <kbd class="ml-2 px-1.5 py-0.5 bg-slate-100 rounded">Enter</kbd> to commit · <kbd class="ml-1 px-1.5 py-0.5 bg-slate-100 rounded">Esc</kbd> to revert
+    <div class="mt-5 mb-3 flex items-center justify-between gap-3 text-xs">
+        <div class="flex items-center gap-3 text-slate-500">
+            <span class="inline-flex items-center gap-1.5">
+                <span class="h-2 w-2 rounded-full bg-amber-300"></span>
+                Yellow cells are editable
+            </span>
+            <span class="hidden sm:inline-flex items-center gap-1.5">
+                <span class="h-2 w-2 rounded-full bg-indigo-300"></span>
+                Indented rows are subtasks
+            </span>
+        </div>
+        <div class="text-slate-400">
+            Inline edits autosave on <kbd class="ml-1 px-1.5 py-0.5 bg-slate-100 rounded text-slate-600">change</kbd>
+        </div>
     </div>
 
     <div x-data="queueGrid({{ Js::from($rows) }}, { canReorder: {{ $canReorder ? 'true' : 'false' }} })">
@@ -172,6 +254,18 @@
         </div>
     </div>
 
+    {{-- Empty state when the user has no work at all. Keep it inside the
+         x-data scope so it can hide the moment a row is added without a reload. --}}
+    <div x-show="rows.length === 0"
+         x-cloak
+         class="bg-white rounded-3xl border border-dashed border-slate-300 px-6 py-14 text-center shadow-sm">
+        <div class="mx-auto h-12 w-12 rounded-2xl bg-linear-to-br from-sky-100 to-indigo-100 text-indigo-500 flex items-center justify-center mb-3">
+            <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-6a2 2 0 012-2h2a2 2 0 012 2v6m-9 4h14a2 2 0 002-2V7a2 2 0 00-2-2h-5l-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+        </div>
+        <div class="text-sm font-semibold text-slate-700">Nothing in your queue yet</div>
+        <div class="text-xs text-slate-500 mt-1">When admin/PM assigns you work, it'll appear here.</div>
+    </div>
+
     {{-- When showing every employee, render a separate card+table per
          assignee so admins can read each queue in isolation. The single-user
          view collapses to one untitled group. --}}
@@ -179,14 +273,17 @@
     <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2 mb-5">
 
         @if($showAll)
-            <div class="px-4 py-3 bg-indigo-50/40 border-b border-slate-200 flex items-center gap-3">
-                <div class="h-8 w-8 rounded-full bg-linear-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-xs font-semibold"
+            <div class="px-4 py-3 bg-linear-to-r from-indigo-50 via-sky-50 to-white border-b border-slate-200 flex items-center gap-3">
+                <div class="h-9 w-9 rounded-full bg-linear-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-sm font-semibold shadow-sm ring-2 ring-white"
                      x-text="(group.name ?? '?')[0]?.toUpperCase()"></div>
                 <div class="leading-tight">
-                    <div class="font-semibold text-sm" x-text="group.name ?? '— Unassigned —'"></div>
+                    <div class="font-semibold text-sm text-slate-800" x-text="group.name ?? '— Unassigned —'"></div>
                     <div class="text-[10px] uppercase tracking-widest text-slate-400" x-text="group.role ?? ''"></div>
                 </div>
-                <span class="ml-auto text-[11px] text-slate-500"><span x-text="group.rows.length"></span> tasks</span>
+                <span class="ml-auto inline-flex items-center gap-1 text-[11px] text-slate-600 bg-white/70 ring-1 ring-slate-200 rounded-full px-2.5 py-1">
+                    <span class="font-semibold tabular-nums" x-text="group.rows.length"></span>
+                    <span class="text-slate-400">items</span>
+                </span>
             </div>
         @endif
 
@@ -210,6 +307,8 @@
                         <th class="px-2 py-2 text-left font-medium bg-amber-50">J · Assigned</th>
                         <th class="px-2 py-2 text-right font-medium bg-amber-50" title="Client-promised hours: TSR base × case × priority. LOD and area do NOT affect this — they only stretch the actual Q chain.">K · Client h</th>
                         <th class="px-2 py-2 text-right font-medium" title="Actual hours = K × LOD × area × employee factor. Read-only.">Actual h</th>
+                        <th class="px-2 py-2 text-right font-medium bg-violet-50" title="KPI Point per master-sheet formula: Baseline × 4 × [1 + (Area − 400)/800] × case factor (Edit 0.35 · Re-design 0.80). Subtasks inherit the parent task's KPI.">O · KPI</th>
+                        <th class="px-2 py-2 text-right font-medium bg-violet-50" title="Expected Time = KPI ÷ 4 (8h fallback when KPI is empty/leave).">L · Expected h</th>
                         <th class="px-2 py-2 text-left font-medium" title="Client-promised finish = assigned date + K. Fixed against LOD/area; only priority moves it.">P · Client expec.</th>
                         <th class="px-2 py-2 text-left font-medium" title="Actual employee finish = chain start + K × LOD × area × employee factor.">Q · Expected</th>
                         <th class="px-2 py-2 text-left font-medium bg-amber-50">R · Override</th>
@@ -218,15 +317,24 @@
                     </tr>
                 </thead>
                 <tbody x-init="initSortable($el, group)">
-                    <template x-for="(row, idx) in group.rows" :key="row.id">
-                        <tr class="border-b border-slate-100 hover:bg-slate-50/60"
-                            :data-task-id="row.id"
-                            :draggable="canReorder ? 'true' : 'false'"
-                            :class="row._saving && 'opacity-60'">
+                    <template x-for="(row, idx) in group.rows" :key="row.row_key">
+                        <tr class="border-b border-slate-100 transition-colors"
+                            :data-task-id="row.is_subtask ? '' : row.id"
+                            :data-subtask="row.is_subtask ? 'true' : 'false'"
+                            :draggable="(canReorder && !row.is_subtask) ? 'true' : 'false'"
+                            :class="[
+                                row._saving && 'opacity-60',
+                                row.is_subtask
+                                    ? 'bg-indigo-50/25 hover:bg-indigo-50/50 border-l-2 border-l-indigo-300'
+                                    : (idx % 2 === 1 ? 'bg-slate-50/40 hover:bg-slate-100/60' : 'hover:bg-slate-50/60'),
+                            ]">
                             @if($canReorder)
-                                <td class="px-1 py-1.5 text-center cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-600 select-none drag-handle"
-                                    title="Drag to reorder">
-                                    <svg class="h-3.5 w-3.5 inline-block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                                <td class="px-1 py-1.5 text-center select-none"
+                                    :class="row.is_subtask
+                                        ? 'text-slate-200'
+                                        : 'cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-600 drag-handle'"
+                                    :title="row.is_subtask ? '' : 'Drag to reorder'">
+                                    <svg x-show="!row.is_subtask" class="h-3.5 w-3.5 inline-block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
                                 </td>
                             @endif
                             <td class="px-2 py-1.5 text-slate-400 tabular-nums" x-text="idx + 1"></td>
@@ -265,15 +373,49 @@
                                 </span>
                             </td>
 
-                            <td class="px-2 py-1.5 text-slate-700" x-text="row.client ?? '—'"></td>
-                            <td class="px-2 py-1.5 text-slate-500" x-text="row.condition ?? '—'"></td>
-                            <td class="px-2 py-1.5 font-medium" x-text="row.task ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-slate-700 font-medium" x-text="row.client ?? '—'"></td>
+                            <td class="px-2 py-1.5">
+                                <template x-if="row.condition">
+                                    <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] uppercase tracking-wide ring-1"
+                                          :class="{
+                                              'bg-slate-50 text-slate-600 ring-slate-200':   row.condition === 'standard',
+                                              'bg-amber-50 text-amber-700 ring-amber-200':   row.condition === 'priority',
+                                              'bg-rose-50  text-rose-700  ring-rose-200':    row.condition === 'critical',
+                                          }">
+                                        <span class="h-1.5 w-1.5 rounded-full"
+                                              :class="{
+                                                  'bg-slate-400': row.condition === 'standard',
+                                                  'bg-amber-500': row.condition === 'priority',
+                                                  'bg-rose-500':  row.condition === 'critical',
+                                              }"></span>
+                                        <span x-text="row.condition"></span>
+                                    </span>
+                                </template>
+                                <span x-show="!row.condition" class="text-slate-400 text-xs">—</span>
+                            </td>
+                            <td class="px-2 py-1.5">
+                                <div class="flex flex-col leading-tight">
+                                    <template x-if="row.is_subtask">
+                                        <span class="text-[9px] uppercase tracking-widest text-indigo-500"
+                                              :title="`Subtask of: ${row.parent_name ?? ''}`">
+                                            ↳ subtask · <span x-text="row.parent_name ?? '—'"></span>
+                                        </span>
+                                    </template>
+                                    <span class="font-medium" x-text="row.task ?? '—'"></span>
+                                </div>
+                            </td>
                             <td class="px-2 py-1.5 text-slate-500" x-text="row.lod ?? '—'"></td>
                             <td class="px-2 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
                             <td class="px-2 py-1.5 text-right tabular-nums text-slate-500" x-text="row.area ?? '—'"></td>
 
-                            {{-- Case: editable for admin/PM, request-only for engineers --}}
+                            {{-- Case: editable for admin/PM, request-only for engineers.
+                                 Subtasks inherit case from their parent main task — show as
+                                 read-only text (the request flow lives on the parent row). --}}
                             <td class="px-2 py-1.5">
+                                <template x-if="row.is_subtask">
+                                    <span class="text-xs text-slate-500" x-text="row.case ?? '—'"></span>
+                                </template>
+                                <template x-if="!row.is_subtask">
                                 @if($canEditCaseDirectly)
                                     <div class="flex items-center gap-1.5">
                                         <div class="relative inline-block">
@@ -324,21 +466,36 @@
                                         </template>
                                     </div>
                                 @endif
+                                </template>
                             </td>
 
-                            {{-- J: Assigned date (editable) --}}
+                            {{-- J: Assigned date. Editable for main tasks (server-side gates
+                                 by role). Subtask date is set by admin/PM via project-detail,
+                                 so the sheet renders it read-only here. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30">
-                                <input type="date" class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none w-32"
-                                       x-model="row.assigned_date"
-                                       @change="save(row, 'assigned_date')">
+                                <template x-if="!row.is_subtask">
+                                    <input type="date" class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none w-32"
+                                           x-model="row.assigned_date"
+                                           @change="save(row, 'assigned_date')">
+                                </template>
+                                <template x-if="row.is_subtask">
+                                    <span class="text-xs text-slate-500 tabular-nums" x-text="row.assigned_date ?? '—'"></span>
+                                </template>
                             </td>
 
-                            {{-- K: Expected hours (editable) --}}
+                            {{-- K: Expected hours. Subtasks own a slice of the parent's K and
+                                 the Subtask model re-derives that slice on every save — no point
+                                 letting it be edited inline here. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30 text-right">
-                                <input type="number" step="0.25" min="0"
-                                       class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded text-right tabular-nums w-20 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                       x-model="row.expected_hours"
-                                       @change="save(row, 'expected_hours')">
+                                <template x-if="!row.is_subtask">
+                                    <input type="number" step="0.25" min="0"
+                                           class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded text-right tabular-nums w-20 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.expected_hours"
+                                           @change="save(row, 'expected_hours')">
+                                </template>
+                                <template x-if="row.is_subtask">
+                                    <span class="text-xs text-slate-500 tabular-nums" x-text="row.expected_hours ?? '—'"></span>
+                                </template>
                             </td>
 
                             {{-- Actual h: derived (K × LOD × area × employee factor). Read-only. --}}
@@ -350,18 +507,42 @@
                                 <span x-show="actualHours(row) === null" class="text-slate-400">—</span>
                             </td>
 
+                            {{-- O · KPI Point — derived server-side from the master-sheet
+                                 formula. Subtasks inherit the parent's KPI (and indicate it). --}}
+                            <td class="px-2 py-1.5 text-right tabular-nums bg-violet-50/30">
+                                <template x-if="row.kpi_point !== null && row.kpi_point !== undefined">
+                                    <span class="inline-flex items-center gap-1">
+                                        <span class="font-medium text-violet-700" x-text="row.kpi_point"></span>
+                                        <span x-show="row.is_subtask" class="text-[9px] uppercase tracking-wide text-violet-400" title="Inherited from parent task">≡</span>
+                                    </span>
+                                </template>
+                                <span x-show="row.kpi_point === null || row.kpi_point === undefined" class="text-slate-400">—</span>
+                            </td>
+
+                            {{-- L · Expected h — KPI / 4 (8h fallback when KPI is null). --}}
+                            <td class="px-2 py-1.5 text-right tabular-nums bg-violet-50/30 text-slate-600">
+                                <template x-if="row.expected_time_kpi !== null && row.expected_time_kpi !== undefined">
+                                    <span><span x-text="row.expected_time_kpi"></span>h</span>
+                                </template>
+                                <span x-show="row.expected_time_kpi === null || row.expected_time_kpi === undefined" class="text-slate-400">—</span>
+                            </td>
+
                             {{-- P: client expected (computed) --}}
                             <td class="px-2 py-1.5 text-slate-500 tabular-nums" x-text="row.client_expected_finish ?? '—'"></td>
 
                             {{-- Q: actual expected (computed) --}}
                             <td class="px-2 py-1.5 tabular-nums" x-text="row.actual_expected_finish ?? '—'"></td>
 
-                            {{-- R: manual override (editable) --}}
+                            {{-- R: manual override (editable for main tasks; subtasks share
+                                 the parent chain so they have no override of their own). --}}
                             <td class="px-2 py-1.5 bg-amber-50/30">
-                                <input type="datetime-local"
-                                       class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded w-44 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                       :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
-                                       @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
+                                <template x-if="!row.is_subtask">
+                                    <input type="datetime-local"
+                                           class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded w-44 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
+                                           @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
+                                </template>
+                                <span x-show="row.is_subtask" class="text-xs text-slate-400">—</span>
                             </td>
 
                             {{-- S: delay to client (computed) — sheet formats this as % where 1 working day = 100%. --}}
@@ -397,9 +578,31 @@
             </table>
         </div>
 
-        <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500 flex justify-between">
-            <div><span x-text="group.rows.length"></span> tasks</div>
-            <div>Working hours: {{ config('scheduling.workday_start_hour') }}:00–{{ config('scheduling.workday_end_hour') }}:00 · Weekend Fri/Sat</div>
+        <div class="px-4 py-2.5 bg-slate-50/60 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <span class="inline-flex items-center gap-1">
+                    <span class="font-semibold tabular-nums text-slate-700" x-text="group.rows.filter(r => !r.is_subtask).length"></span>
+                    main
+                </span>
+                <span class="text-slate-300">·</span>
+                <span class="inline-flex items-center gap-1">
+                    <span class="font-semibold tabular-nums text-indigo-600" x-text="group.rows.filter(r => r.is_subtask).length"></span>
+                    subtasks
+                </span>
+                <span class="text-slate-300">·</span>
+                {{-- Sum KPI only on main rows so subtask inheritance doesn't double-count. --}}
+                <span class="inline-flex items-center gap-1">
+                    Σ KPI
+                    <span class="font-semibold tabular-nums text-violet-700"
+                          x-text="group.rows
+                              .filter(r => !r.is_subtask && r.kpi_point !== null && r.kpi_point !== undefined)
+                              .reduce((s, r) => s + Number(r.kpi_point), 0)
+                              .toFixed(2)"></span>
+                </span>
+            </div>
+            <div class="text-slate-400">
+                Working hours {{ config('scheduling.workday_start_hour') }}:00–{{ config('scheduling.workday_end_hour') }}:00 · Weekend Fri/Sat
+            </div>
         </div>
     </div>
     </template>
@@ -504,7 +707,12 @@
                 const assigneeId = moved.assignee_id;
                 if (!assigneeId) return;
                 // Rebuild the per-assignee task list from the new master order.
-                const taskIds = this.rows.filter(r => r.assignee_id === assigneeId).map(r => r.id);
+                // Subtask rows live in the same table for visibility but they
+                // don't carry queue_order — /tasks/reorder only knows about
+                // workflow_tasks ids, so exclude subtasks from the payload.
+                const taskIds = this.rows
+                    .filter(r => r.assignee_id === assigneeId && !r.is_subtask)
+                    .map(r => r.id);
 
                 try {
                     const res = await fetch('/tasks/reorder', {
@@ -536,7 +744,8 @@
                 const results = await Promise.all(fetches);
                 for (const fresh of results) {
                     if (!fresh) continue;
-                    const row = this.rows.find(r => r.id === fresh.id);
+                    // Tasks and subtasks have independent id sequences, so disambiguate.
+                    const row = this.rows.find(r => !r.is_subtask && r.id === fresh.id);
                     if (!row) continue;
                     if (fresh.client_expected_finish !== undefined) row.client_expected_finish = fresh.client_expected_finish?.replace('T',' ').slice(0,16) ?? null;
                     if (fresh.actual_expected_finish !== undefined) row.actual_expected_finish = fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null;
@@ -645,7 +854,8 @@
                 try {
                     const payload = {};
                     payload[field] = row[field];
-                    const res = await fetch(`/tasks/${row.id}`, {
+                    const url = row.is_subtask ? `/subtasks/${row.id}` : `/tasks/${row.id}`;
+                    const res = await fetch(url, {
                         method: 'PATCH',
                         headers: {
                             'Content-Type': 'application/json',
@@ -655,6 +865,10 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error(await res.text());
+                    // Subtasks don't participate in the P/Q/S/T chain — the
+                    // optimistic local update is the full story, no refetch
+                    // needed (and /subtasks has no GET endpoint).
+                    if (row.is_subtask) return;
                     // After PATCH, refetch the row to pick up recomputed P/Q/S.
                     // If the refetch fails for any reason, the optimistic local
                     // value is authoritative — never blank out fields just
