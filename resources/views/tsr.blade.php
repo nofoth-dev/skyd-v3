@@ -2,6 +2,9 @@
     use App\Models\Tsr;
     use App\Models\User;
 
+    // Mirrors TsrController::authorizeManager — admin / PM only.
+    $canManageTsrs = auth()->user()?->hasRole('admin', 'pm') ?? false;
+
     $rows = Tsr::with(['eligibleUsers:id,name,role', 'parentTsr:id,name'])->orderBy('kind')->orderBy('name')->get()->map(fn ($t) => [
         'id'                  => $t->id,
         'name'                => $t->name,
@@ -51,11 +54,13 @@
             title='Every task <span class="text-gradient">DNA</span>, defined once.'
             subtitle="Main TSRs carry client/actual hours. Subtask TSRs are labels for subtasks under a phase — they carry no hours (hours come from slicing the parent)."
             tone="emerald">
+            @if($canManageTsrs)
             <button @click="adding = true"
                     class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] transition px-4 py-2 shadow-lg">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
                 New TSR
             </button>
+            @endif
         </x-page-hero>
 
         {{-- Add TSR row --}}
@@ -269,9 +274,11 @@
                                 </template>
                             </td>
                             <td class="px-3 py-1.5 text-right">
+                                @if($canManageTsrs)
                                 <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
                                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                 </button>
+                                @endif
                             </td>
                         </tr>
                     </template>
@@ -348,15 +355,19 @@
                                 </button>
                             </td>
                             <td class="px-3 py-1.5 text-right">
+                                @if($canManageTsrs)
                                 <button @click="row.kind = 'main'; save(row, 'kind')"
                                         class="text-[11px] text-violet-700 hover:underline" title="Convert this subtask TSR into a main TSR — gives it hours/case/factor.">
                                     → make main
                                 </button>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5 text-right">
+                                @if($canManageTsrs)
                                 <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
                                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                 </button>
+                                @endif
                             </td>
                         </tr>
                     </template>

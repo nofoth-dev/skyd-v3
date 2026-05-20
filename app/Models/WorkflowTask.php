@@ -139,7 +139,13 @@ class WorkflowTask extends Model
                 'employee_hours_factor', 'manual_override_finish',
             ];
 
-            if (! array_intersect($scheduleFields, $changes)) {
+            // On INSERT, Eloquent's getChanges() comes back empty even though
+            // every fillable attribute was just persisted — so the
+            // schedule-field intersection always misses and P/Q/S would never
+            // compute for a freshly created task. Force a recompute the first
+            // time around so a task created with assigned_to/assigned_date/
+            // tsr_id in one shot lands with its chain populated.
+            if (! $task->wasRecentlyCreated && ! array_intersect($scheduleFields, $changes)) {
                 return;
             }
 

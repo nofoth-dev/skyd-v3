@@ -5,12 +5,21 @@ namespace App\Http\Controllers;
 use App\Models\Subtask;
 use App\Models\Tsr;
 use App\Models\WorkflowTask;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 
 class TsrController extends Controller
 {
+    private function authorizeManager(): void
+    {
+        if (! Auth::user()?->hasRole('admin', 'pm')) {
+            throw new AuthorizationException('Only admin or PM can manage the TSR catalog.');
+        }
+    }
+
     public function index(): JsonResponse
     {
         return response()->json(Tsr::with('eligibleUsers:id,name,role')->orderBy('name')->get());
@@ -18,10 +27,12 @@ class TsrController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'name'                => ['required', 'string', 'max:255'],
             'description'         => ['nullable', 'string'],
-            'method'              => ['nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance'])],
+            'method'              => ['nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'leave', 'Client Meeting'])],
             'kind'                => ['sometimes', Rule::in(['main', 'subtask'])],
             'parent_tsr_id'       => ['nullable', 'integer', 'exists:tsrs,id'],
             'expect_hours'        => ['nullable', 'integer', 'min:0'],
@@ -69,10 +80,12 @@ class TsrController extends Controller
 
     public function update(Request $request, Tsr $tsr): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'name'                => ['sometimes', 'string', 'max:255'],
             'description'         => ['nullable', 'string'],
-            'method'              => ['sometimes', 'nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance'])],
+            'method'              => ['sometimes', 'nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'leave', 'Client Meeting'])],
             'kind'                => ['sometimes', Rule::in(['main', 'subtask'])],
             'parent_tsr_id'       => ['sometimes', 'nullable', 'integer', 'exists:tsrs,id'],
             'expect_hours'        => ['sometimes', 'nullable', 'integer', 'min:0'],
@@ -176,6 +189,8 @@ class TsrController extends Controller
 
     public function destroy(Tsr $tsr): JsonResponse
     {
+        $this->authorizeManager();
+
         $tsr->delete();
 
         return response()->json(null, 204);

@@ -4,13 +4,22 @@ namespace App\Http\Controllers;
 
 use App\Models\Project;
 use App\Models\WorkflowTemplate;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class ProjectController extends Controller
 {
+    private function authorizeManager(): void
+    {
+        if (! Auth::user()?->canManageProjects()) {
+            throw new AuthorizationException('Only admin, PM or business developer can manage projects.');
+        }
+    }
+
     public function index(): JsonResponse
     {
         return response()->json(
@@ -20,6 +29,8 @@ class ProjectController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'client_id'   => ['required', 'exists:clients,id'],
             'name'        => ['required', 'string', 'max:255'],
@@ -28,7 +39,14 @@ class ProjectController extends Controller
             'sign_date'   => ['nullable', 'date'],
             'start_date'  => ['nullable', 'date'],
             'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
-            'area'        => ['sometimes', 'integer', 'min:0'],
+            'area'        => ['sometimes', 'integer', function ($attribute, $value, $fail) {
+                // -1 is the documented "area doesn't apply" sentinel for
+                // consultancy / advisory projects. Anything else must be a
+                // positive square-meter figure.
+                if ((int) $value !== -1 && (int) $value < 1) {
+                    $fail('Area must be at least 1 m² (or -1 to mark as not applicable).');
+                }
+            }],
             'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
             'template_id' => ['nullable', 'exists:workflow_templates,id'],
         ]);
@@ -57,6 +75,8 @@ class ProjectController extends Controller
 
     public function update(Request $request, Project $project): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'name'        => ['sometimes', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
@@ -64,7 +84,14 @@ class ProjectController extends Controller
             'sign_date'   => ['nullable', 'date'],
             'start_date'  => ['nullable', 'date'],
             'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
-            'area'        => ['sometimes', 'integer', 'min:0'],
+            'area'        => ['sometimes', 'integer', function ($attribute, $value, $fail) {
+                // -1 is the documented "area doesn't apply" sentinel for
+                // consultancy / advisory projects. Anything else must be a
+                // positive square-meter figure.
+                if ((int) $value !== -1 && (int) $value < 1) {
+                    $fail('Area must be at least 1 m² (or -1 to mark as not applicable).');
+                }
+            }],
             'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
             'client_id'   => ['sometimes', 'exists:clients,id'],
         ]);
@@ -85,6 +112,8 @@ class ProjectController extends Controller
 
     public function destroy(Project $project): JsonResponse
     {
+        $this->authorizeManager();
+
         $project->delete();
 
         return response()->json(null, 204);

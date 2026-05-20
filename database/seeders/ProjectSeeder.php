@@ -46,6 +46,22 @@ class ProjectSeeder extends Seeder
                 'priority'   => 'critical',
                 'status'     => 'in_progress',
             ],
+            // area = -1 is the "area doesn't apply" sentinel — used for
+            // consultancy / advisory projects with no buildable square-meter
+            // figure. FactorCalculator::kpiPoint short-circuits past both the
+            // area adjustment AND the case factor in this branch (KPI =
+            // baseline × scale, nothing else), so the KPI column shows the
+            // raw baseline points.
+            [
+                'client'     => 'Acme Holdings',
+                'name'       => 'Acme Advisory Retainer',
+                'sign_date'  => '2026-05-05',
+                'start_date' => '2026-05-15',
+                'lod'        => '300',
+                'area'       => -1,
+                'priority'   => 'standard',
+                'status'     => 'in_progress',
+            ],
         ];
 
         foreach ($projects as $p) {

@@ -85,6 +85,7 @@ class TaskCaseRequestController extends Controller
     public function approve(Request $request, TaskCaseRequest $caseRequest): JsonResponse
     {
         $this->authorizeReviewer();
+        $this->assertNotSelfReview($caseRequest);
 
         $note = $request->validate(['note' => ['nullable', 'string', 'max:1000']])['note'] ?? null;
 
@@ -121,6 +122,7 @@ class TaskCaseRequestController extends Controller
     public function reject(Request $request, TaskCaseRequest $caseRequest): JsonResponse
     {
         $this->authorizeReviewer();
+        $this->assertNotSelfReview($caseRequest);
 
         $note = $request->validate(['note' => ['nullable', 'string', 'max:1000']])['note'] ?? null;
 
@@ -137,6 +139,20 @@ class TaskCaseRequestController extends Controller
     {
         if (! Auth::user()?->hasRole('admin', 'pm')) {
             abort(403, 'Only admins and PMs can review case requests.');
+        }
+    }
+
+    /**
+     * A PM with the engineer secondary role can technically file a request
+     * on their own task and then approve it from /approvals — bypassing the
+     * whole second-pair-of-eyes intent of the case-change flow. Refuse
+     * decisions where the reviewer is also the requester.
+     */
+    private function assertNotSelfReview(TaskCaseRequest $caseRequest): void
+    {
+        $reviewerId = Auth::id();
+        if ($reviewerId && (int) $caseRequest->requested_by === (int) $reviewerId) {
+            abort(403, 'You filed this request. Another admin or PM must decide on it.');
         }
     }
 }

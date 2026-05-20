@@ -3,13 +3,22 @@
 namespace App\Http\Controllers;
 
 use App\Models\client;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class ClientController extends Controller
 {
+    private function authorizeManager(): void
+    {
+        if (! Auth::user()?->hasRole('admin', 'pm')) {
+            throw new AuthorizationException('Only admin or PM can manage clients.');
+        }
+    }
+
     public function index(): JsonResponse
     {
         return response()->json(
@@ -19,6 +28,8 @@ class ClientController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'name'     => ['required', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
@@ -37,6 +48,8 @@ class ClientController extends Controller
 
     public function update(Request $request, client $client): JsonResponse
     {
+        $this->authorizeManager();
+
         $data = $request->validate([
             'name'     => ['sometimes', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
@@ -71,6 +84,8 @@ class ClientController extends Controller
 
     public function destroy(client $client): JsonResponse
     {
+        $this->authorizeManager();
+
         $client->delete();
 
         return response()->json(null, 204);

@@ -24,6 +24,37 @@ class Workflow extends Model
         'completed_at' => 'datetime',
     ];
 
+    protected static function booted(): void
+    {
+        // Project status tracks workflow lifecycle. Project::saving snaps
+        // unsupported "in_progress without workflow" rows down to `hold` —
+        // here we promote them back up once the workflow actually exists
+        // and starts running, so the CRM/Projects pages reflect reality.
+        static::saved(function (Workflow $workflow) {
+            if (! $workflow->project_id) {
+                return;
+            }
+            $project = $workflow->project()->first();
+            if (! $project) {
+                return;
+            }
+
+            $statusJustWentLive = $workflow->wasRecentlyCreated
+                ? $workflow->status === 'in_progress'
+                : ($workflow->wasChanged('status') && $workflow->status === 'in_progress');
+            $statusJustCompleted = $workflow->wasChanged('status') && $workflow->status === 'completed';
+
+            if ($statusJustWentLive && $project->status === 'hold') {
+                $project->status = 'in_progress';
+                $project->saveQuietly();
+            }
+            if ($statusJustCompleted && in_array($project->status, ['in_progress', 'hold'], true)) {
+                $project->status = 'done';
+                $project->saveQuietly();
+            }
+        });
+    }
+
     public function tsr(): BelongsTo
     {
         return $this->belongsTo(Tsr::class);

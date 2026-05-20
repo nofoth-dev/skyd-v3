@@ -3,6 +3,9 @@
     use App\Models\Project;
     use App\Models\WorkflowTemplate;
 
+    // Mirrors ProjectController::authorizeManager — admin / PM / business developer.
+    $canManageProjects = auth()->user()?->canManageProjects() ?? false;
+
     $clients = ClientModel::orderBy('name')->get(['id', 'name'])->map(fn ($c) => [
         'id'   => (string) $c->id,
         'name' => $c->name,
@@ -46,11 +49,13 @@
             title='Run every project on <span class="text-gradient">autopilot</span>.'
             subtitle="One project, one client, one workflow. Pick a template at creation and the tasks start themselves."
             tone="indigo">
+            @if($canManageProjects)
             <button @click="adding = true"
                     class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] active:scale-100 transition px-4 py-2 shadow-lg">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
                 New project
             </button>
+            @endif
         </x-page-hero>
 
         {{-- ============ New Project modal ============ --}}
@@ -268,9 +273,18 @@
                                     </select>
                                 </td>
                                 <td class="px-3 py-1.5 text-right">
-                                    <input type="number" min="0"
-                                           class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                           x-model.number="row.area" @change="save(row, 'area')">
+                                    {{-- -1 is the "doesn't apply" sentinel for consultancy/advisory rows;
+                                         render it as an em-dash so the cell doesn't read "Area -1". The input
+                                         clamps to positive numbers — admins can set -1 via API or DB when
+                                         needed. --}}
+                                    <template x-if="row.area === -1">
+                                        <span class="text-slate-400 italic">—</span>
+                                    </template>
+                                    <template x-if="row.area !== -1">
+                                        <input type="number" min="1"
+                                               class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                               x-model.number="row.area" @change="save(row, 'area')">
+                                    </template>
                                 </td>
                                 <td class="px-3 py-1.5">
                                     <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
@@ -300,9 +314,11 @@
                                 </td>
                                 <td class="px-3 py-1.5 text-right">
                                     <a :href="`/projects-page/${row.id}`" class="text-indigo-600 hover:underline text-xs mr-2">Open →</a>
+                                    @if($canManageProjects)
                                     <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
                                         <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                     </button>
+                                    @endif
                                 </td>
                             </tr>
                         </template>

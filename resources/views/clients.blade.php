@@ -1,5 +1,9 @@
 @php
     use App\Models\client as ClientModel;
+
+    // Mirrors ClientController::authorizeManager — admin / PM only.
+    $canManageClients = auth()->user()?->hasRole('admin', 'pm') ?? false;
+
     $clients = ClientModel::withCount('projects')->latest()->get()->map(fn ($c) => [
         'id'             => $c->id,
         'name'           => $c->name,
@@ -20,11 +24,13 @@
             title='Your <span class="text-gradient">client</span> roster, live.'
             subtitle="Priority drives the R4 factor — Standard 100% · Priority 80% · Critical 65%."
             tone="rose">
+            @if($canManageClients)
             <button @click="adding = true"
                     class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] transition px-4 py-2 shadow-lg">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
                 New client
             </button>
+            @endif
         </x-page-hero>
 
         {{-- Add form (inline) --}}
@@ -94,9 +100,11 @@
                             </td>
                             <td class="px-3 py-1.5 text-right tabular-nums text-slate-500" x-text="row.projects_count"></td>
                             <td class="px-3 py-1.5 text-right">
+                                @if($canManageClients)
                                 <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
                                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                 </button>
+                                @endif
                             </td>
                         </tr>
                     </template>

@@ -1,0 +1,290 @@
+<?php
+
+use App\Models\Project;
+use App\Models\Subtask;
+use App\Models\Tsr;
+use App\Models\User;
+use App\Models\Workflow;
+use App\Models\WorkflowTask;
+use App\Models\client as ClientModel;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+
+uses(RefreshDatabase::class);
+
+/**
+ * Verifies the cascade contract: when a factor input changes anywhere
+ * (case, tsr, project priority/lod/area, client priority), the right
+ * downstream values update — K for client-facing changes, Q chain for
+ * everything else.
+ */
+function fullScenario(array $overrides = []): array
+{
+    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $project = Project::create([
+        'client_id' => $client->id,
+        'name'      => 'P',
+        'status'    => 'in_progress',
+        'lod'       => '300',
+        'area'      => 400,
+        'priority'  => 'standard',
+    ]);
+    $workflow = Workflow::create([
+        'project_id' => $project->id,
+        'name'       => 'W',
+        'status'     => 'in_progress',
+    ]);
+    $user = User::create([
+        'name'     => 'Eng',
+        'email'    => 'eng_' . uniqid() . '@x.test',
+        'password' => 'x',
+        'role'     => 'engineer',
+    ]);
+    $tsr = Tsr::create([
+        'name'         => 'Default TSR',
+        'kind'         => 'main',
+        'method'       => 'waterfall',
+        'expect_hours' => 40,
+        'case'         => 'Normal',
+    ]);
+    $task = WorkflowTask::create([
+        'workflow_id'   => $workflow->id,
+        'name'          => 'T',
+        'tsr_id'        => $tsr->id,
+        'case'          => 'Normal',
+        'assigned_to'   => $user->id,
+        'assigned_date' => '2026-05-04',
+        ...$overrides,
+    ]);
+
+    return compact('client', 'project', 'workflow', 'user', 'tsr', 'task');
+}
+
+// ============================================================
+// CASE 1: WorkflowTask creating hook computes K from TSR baseline
+// ============================================================
+test('creating: K is auto-computed from TSR × case × priority', function () {
+    $s = fullScenario();
+    // 40 baseline × Normal (1.0) × standard (1.0) = 40
+    expect((float) $s['task']->expected_hours)->toBe(40.0);
+});
+
+test('creating: K honors case factor on initial save', function () {
+    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'T',
+        'tsr_id' => $tsr->id, 'case' => 'edit',
+    ]);
+    // 40 × 0.27 × 1.0 = 10.80
+    expect((float) $task->expected_hours)->toBe(10.80);
+});
+
+test('creating: user-supplied expected_hours overrides auto-calc', function () {
+    $client = ClientModel::create(['name' => 'C']);
+    $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W']);
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = WorkflowTask::create([
+        'workflow_id'    => $workflow->id, 'name' => 'T',
+        'tsr_id'         => $tsr->id, 'case' => 'Normal',
+        'expected_hours' => 99,   // explicit override
+    ]);
+    expect((float) $task->expected_hours)->toBe(99.0);
+});
+
+// ============================================================
+// CASE 2: updating hook re-derives K when case changes
+// ============================================================
+test('updating: changing case recomputes K', function () {
+    $s = fullScenario();
+    expect((float) $s['task']->expected_hours)->toBe(40.0);
+
+    $s['task']->case = 'edit';
+    $s['task']->save();
+    // 40 × 0.27 × 1.0 = 10.80
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(10.80);
+});
+
+test('updating: changing tsr_id recomputes K with new baseline', function () {
+    $s = fullScenario();
+    $bigger = Tsr::create(['name' => 'Big', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 120, 'case' => 'Normal']);
+
+    $s['task']->tsr_id = $bigger->id;
+    $s['task']->save();
+    // 120 × Normal × standard = 120
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(120.0);
+});
+
+test('updating: user override of expected_hours blocks recompute', function () {
+    $s = fullScenario();
+    // Same save sets BOTH case and expected_hours → user override wins.
+    $s['task']->case = 'redesign';
+    $s['task']->expected_hours = 50;
+    $s['task']->save();
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(50.0);
+});
+
+// ============================================================
+// CASE 3: priority cascade — project priority change
+// ============================================================
+test('project priority change cascades to K on its tasks', function () {
+    $s = fullScenario();
+    expect((float) $s['task']->expected_hours)->toBe(40.0);
+
+    $s['project']->priority = 'critical';
+    $s['project']->save();
+    $s['project']->recomputeAfterFactorChange(['priority']);
+
+    // 40 × 1.0 × 0.65 = 26
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(26.0);
+});
+
+// ============================================================
+// CASE 4: LOD/area change → no K recompute, but Q chain rebuilds
+// ============================================================
+test('project LOD change does NOT touch K, but rebuilds the Q chain', function () {
+    $s = fullScenario();
+    $kBefore = (float) $s['task']->expected_hours;
+    $qBefore = $s['task']->actual_expected_finish?->toDateTimeString();
+
+    $s['project']->lod = '400';
+    $s['project']->save();
+    $s['project']->recomputeAfterFactorChange(['lod']);
+
+    $s['task']->refresh();
+    expect((float) $s['task']->expected_hours)->toBe($kBefore);
+    // Q should have moved (later finish, because LOD 400 = 1.15× actual hours)
+    expect($s['task']->actual_expected_finish?->toDateTimeString())->not->toBe($qBefore);
+});
+
+test('project area change does NOT touch K, but rebuilds the Q chain', function () {
+    $s = fullScenario();
+    $kBefore = (float) $s['task']->expected_hours;
+
+    $s['project']->area = 600;
+    $s['project']->save();
+    $s['project']->recomputeAfterFactorChange(['area']);
+
+    expect((float) $s['task']->fresh()->expected_hours)->toBe($kBefore);
+});
+
+// ============================================================
+// CASE 5: client priority cascades through every project
+// ============================================================
+test('client priority change cascades to every project task K', function () {
+    $s = fullScenario();
+    // Second project under the same client
+    $p2 = Project::create([
+        'client_id' => $s['client']->id, 'name' => 'P2', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+    ]);
+    $w2 = Workflow::create(['project_id' => $p2->id, 'name' => 'W2', 'status' => 'in_progress']);
+    $t2 = WorkflowTask::create([
+        'workflow_id' => $w2->id, 'name' => 'T2',
+        'tsr_id' => $s['tsr']->id, 'case' => 'Normal',
+        'assigned_to' => $s['user']->id, 'assigned_date' => '2026-05-04',
+    ]);
+
+    // Simulate ClientController::update — priority cascade
+    $s['client']->priority = 'priority';
+    $s['client']->save();
+    foreach ($s['client']->projects()->get() as $project) {
+        $project->update(['priority' => 'priority']);
+        $project->recomputeAfterFactorChange(['priority']);
+    }
+
+    // Both tasks: 40 × 1.0 × 0.80 = 32
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(32.0);
+    expect((float) $t2->fresh()->expected_hours)->toBe(32.0);
+});
+
+// ============================================================
+// CASE 6: Subtask invariant — Σ subs always = parent K
+// ============================================================
+test('subtask: Σ subs equals parent K after creation', function () {
+    $s = fullScenario();
+    // Manually add two subtasks
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sa', 'order' => 0, 'status' => 'locked']);
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sb', 'order' => 1, 'status' => 'locked']);
+
+    $subs = Subtask::where('task_id', $s['task']->id)->get();
+    $sum  = $subs->sum(fn ($x) => (float) $x->expected_hours);
+    expect($sum)->toBe(40.0);
+    expect($subs->count())->toBe(2);
+    expect((float) $subs[0]->expected_hours)->toBe(20.0);
+});
+
+test('subtask: changing parent K re-slices all children equally', function () {
+    $s = fullScenario();
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sa', 'order' => 0, 'status' => 'locked']);
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sb', 'order' => 1, 'status' => 'locked']);
+
+    $s['task']->case = 'edit';
+    $s['task']->save();
+    // K = 10.80 → each sub = 5.40
+    $subs = Subtask::where('task_id', $s['task']->id)->orderBy('order')->get();
+    expect((float) $subs[0]->expected_hours)->toBe(5.40);
+    expect((float) $subs[1]->expected_hours)->toBe(5.40);
+});
+
+test('subtask: deleting one re-slices the rest', function () {
+    $s = fullScenario();
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sa', 'order' => 0, 'status' => 'locked']);
+    $sb = Subtask::create(['task_id' => $s['task']->id, 'name' => 'sb', 'order' => 1, 'status' => 'locked']);
+    Subtask::create(['task_id' => $s['task']->id, 'name' => 'sc', 'order' => 2, 'status' => 'locked']);
+
+    $sb->delete();
+
+    $subs = Subtask::where('task_id', $s['task']->id)->get();
+    expect($subs->count())->toBe(2);
+    foreach ($subs as $sub) {
+        expect((float) $sub->expected_hours)->toBe(20.0); // 40 / 2
+    }
+});
+
+// ============================================================
+// CASE 7: subtasks materialise from TSR catalog
+// ============================================================
+test('subtasks are auto-created from subtask-kind TSRs under the same parent', function () {
+    $client = ClientModel::create(['name' => 'C']);
+    $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $mainTsr = Tsr::create(['name' => 'MEP', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    Tsr::create(['name' => 'Floor 1', 'kind' => 'subtask', 'parent_tsr_id' => $mainTsr->id, 'expect_hours' => 0, 'case' => 'Normal']);
+    Tsr::create(['name' => 'Floor 2', 'kind' => 'subtask', 'parent_tsr_id' => $mainTsr->id, 'expect_hours' => 0, 'case' => 'Normal']);
+
+    $task = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'T',
+        'tsr_id'      => $mainTsr->id, 'case' => 'Normal',
+    ]);
+
+    $subs = Subtask::where('task_id', $task->id)->orderBy('name')->get();
+    expect($subs->count())->toBe(2);
+    expect($subs[0]->name)->toBe('Floor 1');
+    expect($subs[1]->name)->toBe('Floor 2');
+    // 40 / 2 = 20 each
+    expect((float) $subs[0]->expected_hours)->toBe(20.0);
+});
+
+// ============================================================
+// CASE 8: schedule recompute fires on schedule-field change
+// ============================================================
+test('changing assigned_date triggers P/Q/S recompute', function () {
+    $s = fullScenario();
+    $pBefore = $s['task']->client_expected_finish?->toDateTimeString();
+
+    $s['task']->assigned_date = '2026-05-11'; // Monday next week
+    $s['task']->save();
+
+    $s['task']->refresh();
+    expect($s['task']->client_expected_finish?->toDateTimeString())->not->toBe($pBefore);
+});
+
+test('changing manual_override_finish updates S', function () {
+    $s = fullScenario();
+    $s['task']->manual_override_finish = '2026-05-12 17:00'; // Tue next week
+    $s['task']->save();
+    expect($s['task']->fresh()->delay_working_days)->toBeGreaterThan(0);
+});

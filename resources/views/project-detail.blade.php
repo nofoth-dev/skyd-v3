@@ -100,7 +100,7 @@
     ]);
 @endphp
 
-<x-layout heading="{{ $project->name }}" subheading="{{ $project->client?->name ?? 'No client' }} · LOD {{ $project->lod }} · Area {{ $project->area }}">
+<x-layout heading="{{ $project->name }}" subheading="{{ $project->client?->name ?? 'No client' }} · LOD {{ $project->lod }} · Area {{ (int) $project->area === -1 ? '—' : $project->area }}">
 
     <div class="mb-4 flex items-center gap-3 text-xs"
          x-data="{

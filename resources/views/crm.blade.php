@@ -3,6 +3,11 @@
     use App\Models\Project;
     use App\Models\WorkflowTask;
 
+    // Mirror the controller gates: admin/PM/BD may create projects, only
+    // admin/PM may create clients.
+    $canManageProjects = auth()->user()?->canManageProjects() ?? false;
+    $canManageClients  = auth()->user()?->hasRole('admin', 'pm') ?? false;
+
     // One row per project; if a client has no projects, one row with empty project fields.
     $clients = ClientModel::with(['projects.workflow.tasks'])->orderBy('name')->get();
 
@@ -81,15 +86,19 @@
             <div class="flex items-center gap-2">
                 <input type="search" placeholder="Search rows…" x-model="filter"
                        class="text-sm bg-white/10 border-0 placeholder-slate-300 text-white rounded-xl px-3 py-2 focus:bg-white/20 focus:ring-2 focus:ring-white/40 transition w-48">
+                @if($canManageProjects)
                 <button @click="addingProject = true"
                         class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] active:scale-100 transition px-4 py-2 shadow-lg">
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
                     Project
                 </button>
+                @endif
+                @if($canManageClients)
                 <button @click="addingClient = true"
                         class="inline-flex items-center gap-1.5 text-sm font-medium rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur text-white px-4 py-2 transition">
                     Client
                 </button>
+                @endif
             </div>
         </x-page-hero>
 
@@ -165,7 +174,7 @@
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Client</th>
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Email</th>
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Phone</th>
-                            <th class="px-2 py-2 text-left bg-indigo-50/50">Cond.</th>
+                            <th class="px-2 py-2 text-left bg-indigo-50/50" title="Client priority — same field as the Clients page Priority column.">Priority</th>
                             {{-- Project block --}}
                             <th class="px-2 py-2 text-left bg-sky-50/50">Project</th>
                             <th class="px-2 py-2 text-left bg-sky-50/50">Status</th>
@@ -217,10 +226,14 @@
                                 </template>
                                 <template x-if="!row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20" colspan="6">
+                                        @if($canManageProjects)
                                         <button @click="prefillNewProject(row.client_id)"
                                                 class="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 hover:bg-amber-100">
                                             + Add project for this client
                                         </button>
+                                        @else
+                                        <span class="text-[10px] text-slate-400">No projects yet.</span>
+                                        @endif
                                     </td>
                                 </template>
 
@@ -243,8 +256,13 @@
                                 </template>
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20 text-right">
-                                        <input type="number" min="0" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                               x-model.number="row.area" @change="saveProject(row, 'area', row.area)">
+                                        <template x-if="row.area === -1">
+                                            <span class="text-slate-400 italic text-xs">—</span>
+                                        </template>
+                                        <template x-if="row.area !== -1">
+                                            <input type="number" min="1" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                   x-model.number="row.area" @change="saveProject(row, 'area', row.area)">
+                                        </template>
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">

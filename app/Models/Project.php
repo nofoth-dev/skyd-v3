@@ -18,6 +18,7 @@ class Project extends Model
         'sign_date',
         'start_date',
         'lod',
+        'area',
         'priority',
     ];
 
@@ -27,9 +28,35 @@ class Project extends Model
     ];
 
     protected $attributes = [
-        'status' => 'in_progress',
-        'lod' => '400',
+        'status'   => 'in_progress',
+        'lod'      => '400',
+        'priority' => 'standard',
     ];
+
+    protected static function booted(): void
+    {
+        // State-machine guard: a project can't be in_progress / done / issues
+        // until it actually has a workflow. Without this the CRM shows
+        // ghost rows like "Acme Advisory Retainer: in_progress · + Create
+        // workflow" — a status that promises work is happening while there
+        // are no tasks to run. Snap unsupported transitions to `hold`
+        // (the standby state) and let Workflow::saved promote it later.
+        static::saving(function (Project $project) {
+            $needsWorkflow = in_array($project->status, ['in_progress', 'done', 'issues'], true);
+            if (! $needsWorkflow) {
+                return;
+            }
+            // Workflow may not exist yet on INSERT, or may have just been
+            // attached via applyToProject. Re-query rather than trust the
+            // cached relation.
+            $hasWorkflow = $project->exists
+                ? Workflow::where('project_id', $project->id)->exists()
+                : false;
+            if (! $hasWorkflow) {
+                $project->status = 'hold';
+            }
+        });
+    }
 
     public function client(): BelongsTo
     {
@@ -68,10 +95,11 @@ class Project extends Model
 
         $tasks = $this->workflow?->tasks ?? collect();
 
-        // Subtasks are sliced from the parent's hours automatically — only
-        // re-cost the top-level phases here.
+        // Subtasks live in the subtasks table now (workflow_tasks.parent_id
+        // was dropped); slicing happens automatically via Subtask::rebalanceFor
+        // when the parent's expected_hours changes here.
         if ($clientHoursChanged) {
-            foreach ($tasks->whereNull('parent_id') as $task) {
+            foreach ($tasks as $task) {
                 $base = (float) (optional($task->tsr)->expect_hours ?? 0);
                 if ($base > 0) {
                     $task->setRelation('workflow', $this->workflow);

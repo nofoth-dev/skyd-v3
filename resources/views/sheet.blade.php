@@ -406,7 +406,7 @@
                             </td>
                             <td class="px-2 py-1.5 text-slate-500" x-text="row.lod ?? '—'"></td>
                             <td class="px-2 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
-                            <td class="px-2 py-1.5 text-right tabular-nums text-slate-500" x-text="row.area ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-right tabular-nums text-slate-500" x-text="row.area === -1 ? '—' : (row.area ?? '—')"></td>
 
                             {{-- Case: editable for admin/PM, request-only for engineers.
                                  Subtasks inherit case from their parent main task — show as
@@ -553,7 +553,7 @@
                                           :class="row.delay_working_days > 0
                                                     ? 'bg-rose-50 text-rose-700'
                                                     : (row.delay_working_days < 0 ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700')">
-                                        <span x-text="formatPct(row.delay_working_days)"></span>
+                                        <span x-text="formatDelayDays(row.delay_working_days)"></span>
                                     </span>
                                 </template>
                                 <span x-show="row.delay_working_days === null" class="text-slate-400">—</span>
@@ -609,7 +609,11 @@
 
     @if($showAll)
         <div class="text-xs text-slate-500 mt-2 flex justify-between">
-            <div><span x-text="rows.length"></span> tasks across <span x-text="groupedRows().length"></span> employees</div>
+            {{-- "employees with tasks" makes it clear that the count below
+                 matches the rows visible above, NOT the full headcount in
+                 the filter dropdown (admins/BizDev with zero tasks won't
+                 appear here even though they exist as users). --}}
+            <div><span x-text="rows.length"></span> tasks across <span x-text="groupedRows().length"></span> employees with tasks</div>
         </div>
     @endif
     </div>
@@ -633,12 +637,30 @@
                 return Math.round(k * la * ef * 100) / 100;
             },
 
-            // 1 working-day = 100%; matches the spreadsheet's NETWORKDAYS-as-%
-            // display. The same helper handles the T column ratio.
+            // T column ratio (delay_to_task_ratio) is a fraction of task length,
+            // typically [-1, +2]. 100% = one full task-length late. The %
+            // rendering stays useful at that range.
             formatPct(value) {
                 if (value === null || value === undefined || isNaN(value)) return '—';
                 const sign = value > 0 ? '+' : '';
                 return sign + Math.round(value * 100) + '%';
+            },
+
+            // S column (delay_working_days) is in *days*. The sheet historically
+            // rendered "1 day = 100%" which is intuitive for small slippage but
+            // breaks visually for chronic delays (45 days → +4500%, unreadable).
+            // Switch to a "+45d" presentation once we cross 5 working days so
+            // the cell stays scannable at any scale.
+            formatDelayDays(value) {
+                if (value === null || value === undefined || isNaN(value)) return '—';
+                const v    = Number(value);
+                const sign = v > 0 ? '+' : (v < 0 ? '' : ''); // negatives carry their own '-'
+                if (Math.abs(v) <= 5) {
+                    return sign + Math.round(v * 100) + '%';
+                }
+                // Round half-day granularity for legibility.
+                const days = Math.round(v * 10) / 10;
+                return sign + days + 'd';
             },
 
             // Native HTML5 drag-and-drop, wired through event delegation on the

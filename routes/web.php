@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\ProjectController;
+use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TsrController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\SubtaskController;
@@ -37,6 +38,7 @@ Route::middleware('auth')->group(function () {
     Route::view('/templates',     'templates')->name('templates.page');
     Route::view('/approvals',     'approvals')->name('approvals.page');
     Route::view('/employees',     'employees')->name('employees.page');
+    Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
 
     // Admin: employee management
     Route::get('/users',                       [UserController::class, 'index'])->name('users.index');

@@ -18,11 +18,14 @@ class WorkflowSeeder extends Seeder
         $users = User::all()->keyBy('email');
         $tsrs  = Tsr::all()->keyBy('name');
 
-        $eman    = $users->get('eman@skyd.local');
-        $khaled  = $users->get('khaled@skyd.local');
-        $layla   = $users->get('layla@skyd.local');
-        $pm      = $users->get('pm@skyd.local');
-        $omar    = $users->get('finance@skyd.local');
+        // Email keys must match UserSeeder exactly — these are array lookups,
+        // not SQL queries, so case + domain mismatches silently return null
+        // and every seeded task ends up unassigned.
+        $eman    = $users->get('eman@skyd.om');
+        $khaled  = $users->get('khaled@skyd.om');
+        $layla   = $users->get('layla@skyd.om');
+        $pm      = $users->get('sara@skyd.om');
+        $omar    = $users->get('omar@skyd.om');
 
         foreach (Project::all() as $project) {
             $existing = Workflow::where('project_id', $project->id)->first();
@@ -175,12 +178,20 @@ class WorkflowSeeder extends Seeder
     {
         // $mode is accepted for call-site compatibility but ignored — gating
         // is per-task via prerequisites now, not a workflow-level setting.
+        // The seeded chains (PM Oversight → STRC → MEP → Facade → Land →
+        // Cost) match the VIP template tasks 1:1, so link the workflow back
+        // to that template — otherwise WorkflowTemplate::workflows_count
+        // reads 0 across the dashboard / templates page even though three
+        // projects are clearly running it.
+        $vipTemplateId = \App\Models\WorkflowTemplate::where('name', 'VIP')->value('id');
+
         return Workflow::updateOrCreate(
             ['project_id' => $project->id],
             [
-                'name'       => $project->name . ' — Main Workflow',
-                'status'     => 'in_progress',
-                'started_at' => now(),
+                'name'        => $project->name . ' — Main Workflow',
+                'template_id' => $vipTemplateId,
+                'status'      => 'in_progress',
+                'started_at'  => now(),
             ]
         );
     }

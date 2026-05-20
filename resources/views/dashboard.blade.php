@@ -37,10 +37,22 @@
         'declined'    => ['label' => 'Declined',    'color' => '#94a3b8'],
     ];
 
-    $myOpen = $me
-        ? WorkflowTask::where('assigned_to', $me->id)
-            ->whereIn('status', ['open', 'in_progress'])->count()
-        : 0;
+    // "Actionable" = anything the user can actually move forward on right
+    // now. That's: main tasks they own in open/in_progress, PLUS subtasks
+    // they own in open/in_progress (subtasks ARE the work for any phase
+    // that has them — counting only main tasks misled engineers like Layla
+    // who own a phase but no subtask, or Eman who owns 2 open subtasks
+    // under a parent assigned to someone else). Locked items don't count
+    // — the user can't touch them yet.
+    $myOpen = 0;
+    if ($me) {
+        $myOpen += WorkflowTask::where('assigned_to', $me->id)
+            ->whereIn('status', ['open', 'in_progress'])
+            ->count();
+        $myOpen += \App\Models\Subtask::where('assigned_to', $me->id)
+            ->whereIn('status', ['open', 'in_progress'])
+            ->count();
+    }
 
     $recent = WorkflowTask::with(['assignee', 'workflow.project.client', 'tsr'])
         ->whereNotNull('assigned_date')

@@ -51,6 +51,16 @@
         ]]);
     }
 
+    // Reports surface cross-employee KPI/delay data, so they're visible to
+    // managers + finance only. Engineers/freelancers don't see peer numbers.
+    if ($me?->hasRole('admin', 'pm', 'finance')) {
+        $nav[] = [
+            'label' => 'Reports',
+            'route' => 'reports.page',
+            'icon'  => 'M3 3v18h18M7 14l3-3 4 4 5-6',
+        ];
+    }
+
     if (auth()->user()?->hasRole('admin')) {
         $nav[] = [
             'label' => 'Employees',

@@ -64,6 +64,20 @@ class WorkflowTemplateController extends Controller
     public function destroy(WorkflowTemplate $template): JsonResponse
     {
         $this->authorizeManager();
+
+        // Templates that are seeding live workflows can't be deleted without
+        // breaking those projects' provenance trail (workflows.template_id
+        // becomes a dangling FK). Force the user to deactivate the template
+        // via the "Active — available to apply" toggle if they want to stop
+        // future use; deletion is reserved for unused templates.
+        $inUse = $template->workflows()->count();
+        if ($inUse > 0) {
+            return response()->json([
+                'message' => "Can't delete this template — {$inUse} workflow(s) still reference it. Uncheck \"Active\" instead to stop offering it for new projects.",
+                'in_use'  => $inUse,
+            ], 422);
+        }
+
         $template->delete();
         return response()->json(null, 204);
     }

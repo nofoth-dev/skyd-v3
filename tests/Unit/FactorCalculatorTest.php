@@ -1,0 +1,289 @@
+<?php
+
+use App\Models\Project;
+use App\Models\Tsr;
+use App\Models\Workflow;
+use App\Models\WorkflowTask;
+use App\Models\client as ClientModel;
+use App\Services\FactorCalculator;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+
+uses(RefreshDatabase::class);
+
+/**
+ * Build a workflow task wired to a project + client so the calculator can
+ * follow the priority chain. Defaults give a deterministic baseline that
+ * each test then overrides as needed.
+ */
+function makeTask(array $project = [], array $task = [], array $client = []): WorkflowTask
+{
+    $client  = ClientModel::create(['name' => 'C', 'priority' => 'standard', ...$client]);
+    $project = Project::create([
+        'client_id' => $client->id,
+        'name'      => 'P',
+        'status'    => 'in_progress',
+        'lod'       => '300',
+        'area'      => 400,
+        'priority'  => 'standard',
+        ...$project,
+    ]);
+    $workflow = Workflow::create([
+        'project_id' => $project->id,
+        'name'       => 'W',
+        'status'     => 'pending',
+    ]);
+
+    return WorkflowTask::make([
+        'workflow_id' => $workflow->id,
+        'name'        => 'T',
+        'case'        => 'Normal',
+        ...$task,
+    ])->setRelation('workflow', $workflow->setRelation('project', $project->setRelation('client', $client)));
+}
+
+beforeEach(function () {
+    $this->factor = app(FactorCalculator::class);
+});
+
+// ============================================================
+// R1 — case factor
+// ============================================================
+test('case factor: Normal = 1.00', function () {
+    expect($this->factor->caseFactor('Normal'))->toBe(1.00);
+});
+
+test('case factor: edit = 0.27', function () {
+    expect($this->factor->caseFactor('edit'))->toBe(0.27);
+});
+
+test('case factor: redesign = 0.79', function () {
+    expect($this->factor->caseFactor('redesign'))->toBe(0.79);
+});
+
+test('case factor: unknown case falls back to 1.0', function () {
+    expect($this->factor->caseFactor('whatever'))->toBe(1.0);
+});
+
+// ============================================================
+// R4 — priority factor
+// ============================================================
+test('priority factor: standard = 1.00', function () {
+    expect($this->factor->priorityFactor('standard'))->toBe(1.00);
+});
+
+test('priority factor: priority = 0.80', function () {
+    expect($this->factor->priorityFactor('priority'))->toBe(0.80);
+});
+
+test('priority factor: critical = 0.65', function () {
+    expect($this->factor->priorityFactor('critical'))->toBe(0.65);
+});
+
+// ============================================================
+// R3 — LOD factor
+// ============================================================
+test('LOD factor: 200 = 0.84', function () {
+    expect($this->factor->lodFactor(200))->toBe(0.84);
+});
+
+test('LOD factor: 300 baseline = 1.00', function () {
+    expect($this->factor->lodFactor(300))->toBe(1.00);
+});
+
+test('LOD factor: 400 = 1.15', function () {
+    expect($this->factor->lodFactor(400))->toBe(1.15);
+});
+
+test('LOD factor accepts string keys', function () {
+    expect($this->factor->lodFactor('300'))->toBe(1.00);
+});
+
+// ============================================================
+// R2 — area factor
+// ============================================================
+test('area factor: 400 baseline = 1.00', function () {
+    expect($this->factor->areaFactor(400))->toBe(1.00);
+});
+
+test('area factor: 600 = 1.31', function () {
+    expect($this->factor->areaFactor(600))->toBe(1.31);
+});
+
+test('area factor: 800 = 1.51', function () {
+    expect($this->factor->areaFactor(800))->toBe(1.51);
+});
+
+test('area factor: interpolates 500 between 400 and 600', function () {
+    // Linear: 1.00 + (1.31 - 1.00) * (500-400)/(600-400) = 1.00 + 0.155 = 1.155
+    expect($this->factor->areaFactor(500))->toEqualWithDelta(1.155, 0.0001);
+});
+
+test('area factor: interpolates 700 between 600 and 800', function () {
+    // 1.31 + (1.51 - 1.31) * (700-600)/(800-600) = 1.31 + 0.10 = 1.41
+    expect($this->factor->areaFactor(700))->toEqualWithDelta(1.41, 0.0001);
+});
+
+test('area factor: clamps below 400 to baseline', function () {
+    expect($this->factor->areaFactor(100))->toBe(1.00);
+});
+
+test('area factor: clamps above 800 to top', function () {
+    expect($this->factor->areaFactor(10000))->toBe(1.51);
+});
+
+// ============================================================
+// clientFactor (case × priority) and complexityMultiplier (LOD × area)
+// ============================================================
+test('clientFactor = case × priority — Normal × standard', function () {
+    $task = makeTask();
+    expect($this->factor->clientFactor($task))->toBe(1.00);
+});
+
+test('clientFactor = case × priority — edit × critical', function () {
+    $task = makeTask(['priority' => 'critical'], ['case' => 'edit']);
+    // 0.27 × 0.65 = 0.1755
+    expect($this->factor->clientFactor($task))->toEqualWithDelta(0.1755, 0.0001);
+});
+
+test('clientFactor falls back to client priority when project priority is null', function () {
+    // projects.priority is NOT NULL in the DB, so this fallback only fires
+    // for in-memory model state (e.g., before save, or relations loaded
+    // with sparse columns). Build the chain unsaved to verify the
+    // FactorCalculator branch.
+    $client  = ClientModel::create(['name' => 'C', 'priority' => 'priority']);
+    $project = (new Project([
+        'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
+        'lod'       => '300', 'area' => 400, 'priority' => null,
+    ]))->setRelation('client', $client);
+    $workflow = (new Workflow([
+        'project_id' => 1, 'name' => 'W', 'status' => 'pending',
+    ]))->setRelation('project', $project);
+    $task = WorkflowTask::make(['name' => 'T', 'case' => 'Normal'])
+        ->setRelation('workflow', $workflow);
+
+    // case Normal (1.0) × client priority (0.80) = 0.80
+    expect($this->factor->clientFactor($task))->toEqualWithDelta(0.80, 0.0001);
+});
+
+test('complexityMultiplier = LOD × area — 300/400 baseline = 1.0', function () {
+    $task = makeTask();
+    expect($this->factor->complexityMultiplier($task))->toBe(1.00);
+});
+
+test('complexityMultiplier — 400 LOD × 600 area', function () {
+    $task = makeTask(['lod' => '400', 'area' => 600]);
+    // 1.15 × 1.31 = 1.5065
+    expect($this->factor->complexityMultiplier($task))->toEqualWithDelta(1.5065, 0.0001);
+});
+
+// ============================================================
+// clientHours = baseHours × clientFactor
+// ============================================================
+test('clientHours: 40h baseline × Normal × standard = 40h', function () {
+    $task = makeTask();
+    expect($this->factor->clientHours(40, $task))->toBe(40.0);
+});
+
+test('clientHours: 40h × edit × priority = 8.64h', function () {
+    // 40 × 0.27 × 0.80 = 8.64
+    $task = makeTask(['priority' => 'priority'], ['case' => 'edit']);
+    expect($this->factor->clientHours(40, $task))->toBe(8.64);
+});
+
+test('clientHours: 100h × redesign × critical = 51.35h', function () {
+    // 100 × 0.79 × 0.65 = 51.35
+    $task = makeTask(['priority' => 'critical'], ['case' => 'redesign']);
+    expect($this->factor->clientHours(100, $task))->toBe(51.35);
+});
+
+test('clientHours: result is rounded to 2 decimals', function () {
+    // 33 × 0.27 × 0.65 = 5.7915 → 5.79
+    $task = makeTask(['priority' => 'critical'], ['case' => 'edit']);
+    expect($this->factor->clientHours(33, $task))->toBe(5.79);
+});
+
+// ============================================================
+// KPI Point — separate formula from client hours
+// ============================================================
+test('KPI: baseline 40, area 400, case Normal = 160', function () {
+    // 40 × 4 × [1 + (400-400)/800] × 1.0 = 160
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(160.0);
+});
+
+test('KPI: baseline 40, area 600, case Normal — applies linear area adjustment', function () {
+    // 40 × 4 × [1 + (600-400)/800] × 1.0 = 160 × 1.25 = 200
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(['area' => 600], ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toEqualWithDelta(200.0, 0.01);
+});
+
+test('KPI: case edit uses kpi.case factor (0.35), NOT the four-rule factor (0.27)', function () {
+    // 40 × 4 × 1 × 0.35 = 56. If it used 0.27 (clientHours factor), it'd be 43.2.
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(56.0);
+});
+
+test('KPI: case redesign uses kpi.case factor (0.80), NOT 0.79', function () {
+    // 40 × 4 × 1 × 0.80 = 128
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'redesign'])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(128.0);
+});
+
+test('KPI: leave method returns null', function () {
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'leave', 'expect_hours' => 8, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBeNull();
+});
+
+test('KPI: area = -1 sentinel skips both area and case adjustments', function () {
+    // 40 × 4 = 160 (no area, no case)
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(['area' => -1], ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(160.0);
+});
+
+test('KPI: area = 0 falls back to baseline × scale × 2', function () {
+    // 40 × 4 × 2 = 320
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(['area' => 0], ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(320.0);
+});
+
+test('KPI: no baseline returns null', function () {
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 0, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBeNull();
+});
+
+test('expectedTimeFromKpi: KPI ÷ scale', function () {
+    // KPI 160 → 160/4 = 40h
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->expectedTimeFromKpi($task))->toBe(40.0);
+});
+
+test('expectedTimeFromKpi: leave method falls back to 8h', function () {
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'leave', 'expect_hours' => 8, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->expectedTimeFromKpi($task))->toBe(8.0);
+});
+
+// ============================================================
+// breakdown — sanity check that returns all factors
+// ============================================================
+test('breakdown returns all five factor components plus totals', function () {
+    $task = makeTask(['priority' => 'priority', 'lod' => '400', 'area' => 600], ['case' => 'edit']);
+    $b = $this->factor->breakdown($task);
+
+    expect($b['case'])->toBe(0.27)
+        ->and($b['priority'])->toBe(0.80)
+        ->and($b['lod'])->toBe(1.15)
+        ->and($b['area'])->toBe(1.31)
+        ->and($b['client'])->toEqualWithDelta(0.216, 0.0001)   // 0.27 × 0.80
+        ->and($b['complexity'])->toEqualWithDelta(1.5065, 0.0001) // 1.15 × 1.31
+        ->and($b['total'])->toEqualWithDelta(0.216 * 1.5065, 0.001);
+});

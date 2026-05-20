@@ -23,6 +23,10 @@ class WorkflowTaskController extends Controller
 
     public function store(Request $request, Workflow $workflow): JsonResponse
     {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin or PM can add tasks to a workflow.');
+        }
+
         $data = $request->validate([
             'name'          => ['required', 'string', 'max:255'],
             'description'   => ['nullable', 'string'],
@@ -149,6 +153,10 @@ class WorkflowTaskController extends Controller
 
     public function syncPrerequisites(Request $request, WorkflowTask $task): JsonResponse
     {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin or PM can edit task dependencies.');
+        }
+
         $data = $request->validate([
             'prerequisites'   => ['required', 'array'],
             'prerequisites.*' => ['exists:workflow_tasks,id'],
@@ -161,6 +169,10 @@ class WorkflowTaskController extends Controller
 
     public function destroy(WorkflowTask $task): JsonResponse
     {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin or PM can delete tasks.');
+        }
+
         $task->delete();
 
         return response()->json(null, 204);
