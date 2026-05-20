@@ -75,17 +75,33 @@ class Workflow extends Model
         return $this->hasMany(WorkflowTask::class);
     }
 
+    /**
+     * Every WorkflowTask is now a "root" task — subtasks live in their own
+     * table (see migration 2026_05_19_102527) so workflow_tasks.parent_id
+     * no longer exists. Method kept under its historical name so existing
+     * callers (e.g. start()) don't have to rename, but it's now identical
+     * to tasks() ordered by `order`. The previous `whereNull('parent_id')`
+     * filter blew up template apply with "Unknown column 'parent_id'".
+     */
     public function rootTasks(): HasMany
     {
-        return $this->hasMany(WorkflowTask::class)
-            ->whereNull('parent_id')
-            ->orderBy('order');
+        return $this->hasMany(WorkflowTask::class)->orderBy('order');
     }
 
     public function start(): void
     {
         if ($this->status !== 'pending') {
             return;
+        }
+
+        // Starting a workflow that has zero tasks creates an absurd state:
+        // the workflow flips to in_progress (and via the Project hook drags
+        // the project with it) but there's no actual work to do. Refuse
+        // here so the user has to add tasks (or apply a template) first.
+        if ($this->tasks()->count() === 0) {
+            throw new \DomainException(
+                'This workflow has no tasks. Add tasks (or apply a template) before starting.'
+            );
         }
 
         $this->update([

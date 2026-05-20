@@ -36,7 +36,9 @@ class WorkflowController extends Controller
     public function show(Workflow $workflow): JsonResponse
     {
         return response()->json(
-            $workflow->load(['tasks' => fn ($q) => $q->orderBy('parent_id')->orderBy('order')])
+            // workflow_tasks.parent_id was dropped — subtasks live in their
+            // own table. Order by `order` only; parent_id no longer exists.
+            $workflow->load(['tasks' => fn ($q) => $q->orderBy('order')])
         );
     }
 
@@ -44,7 +46,13 @@ class WorkflowController extends Controller
     {
         $this->authorizeManager();
 
-        $workflow->start();
+        try {
+            $workflow->start();
+        } catch (\DomainException $e) {
+            // Workflow::start refuses empty workflows, etc. Surface the
+            // message to the user rather than swallowing it as a 500.
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($workflow->fresh()->load('tasks'));
     }

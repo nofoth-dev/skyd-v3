@@ -51,7 +51,8 @@ class ProjectController extends Controller
             'template_id' => ['nullable', 'exists:workflow_templates,id'],
         ]);
 
-        $templateId = $data['template_id'] ?? null;
+        $templateId       = $data['template_id'] ?? null;
+        $requestedStatus  = $data['status'] ?? null;
         unset($data['template_id']);
 
         $project = Project::create($data);
@@ -63,7 +64,23 @@ class ProjectController extends Controller
             $template?->applyToProject($project);
         }
 
-        return response()->json($project->load(['client', 'workflow.tasks']), 201);
+        $project->refresh();
+
+        // The Project::saving state-machine snaps in_progress/done/issues
+        // to `hold` when no workflow exists yet — surface that as a
+        // user-visible note instead of silently overriding the form.
+        $notes = [];
+        if ($requestedStatus
+            && $requestedStatus !== $project->status
+            && in_array($requestedStatus, ['in_progress', 'done', 'issues'], true)) {
+            $notes[] = "Status set to \"{$project->status}\" — a project can't be \"{$requestedStatus}\" until it has a workflow with tasks. "
+                     . ($project->workflow ? 'Start the workflow to flip it to in_progress.' : 'Apply a template or add tasks first.');
+        }
+
+        return response()->json([
+            ...$project->load(['client', 'workflow.tasks'])->toArray(),
+            'notes' => $notes,
+        ], 201);
     }
 
     public function show(Project $project): JsonResponse

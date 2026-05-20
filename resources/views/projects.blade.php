@@ -315,9 +315,24 @@
                                 <td class="px-3 py-1.5 text-right">
                                     <a :href="`/projects-page/${row.id}`" class="text-indigo-600 hover:underline text-xs mr-2">Open →</a>
                                     @if($canManageProjects)
-                                    <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
+                                    {{-- Two-stage delete: first click arms the row (shows "Confirm?")
+                                         and a second click within 4s commits. Prevents Chrome's
+                                         "block additional dialogs" suppression of native confirm()
+                                         from silently bypassing the safety, and double-clicks can't
+                                         race past the in-flight flag because the second click only
+                                         takes effect once `armed` flips to true. --}}
+                                    <button x-show="!row._armed && !row._deleting"
+                                            @click="armDelete(row)"
+                                            class="text-slate-400 hover:text-rose-600" title="Delete">
                                         <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                     </button>
+                                    <button x-show="row._armed && !row._deleting" x-cloak
+                                            @click="remove(row)"
+                                            class="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-600 text-white hover:bg-rose-700"
+                                            title="Click again to confirm deletion. This cascades into workflow + tasks + approvals.">
+                                        Confirm delete
+                                    </button>
+                                    <span x-show="row._deleting" x-cloak class="text-[10px] text-slate-400 italic">deleting…</span>
                                     @endif
                                 </td>
                             </tr>
@@ -405,13 +420,40 @@
                 } catch (e) { alert(e.message); } finally { row._saving = false; }
             },
 
+            // First click on the trash icon flips the row into "armed" state
+            // (shows a red "Confirm delete" button). Auto-disarms after 4s
+            // so an accidental arm doesn't sit there waiting for a stray
+            // second click hours later.
+            armDelete(row) {
+                row._armed = true;
+                if (row._armTimer) clearTimeout(row._armTimer);
+                row._armTimer = setTimeout(() => { row._armed = false; }, 4000);
+            },
+
             async remove(row) {
-                if (!confirm(`Delete project "${row.name}"? Workflow + tasks will also be deleted.`)) return;
-                const res = await fetch(`/projects/${row.id}`, {
-                    method: 'DELETE',
-                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
-                });
-                if (res.ok) this.rows = this.rows.filter(r => r.id !== row.id);
+                // Guard against rapid second clicks while the network call is
+                // mid-flight — without this, two quick taps on the confirm
+                // button fire two DELETE requests against the same row id.
+                if (row._deleting) return;
+                row._deleting = true;
+                row._armed = false;
+                if (row._armTimer) clearTimeout(row._armTimer);
+                try {
+                    const res = await fetch(`/projects/${row.id}`, {
+                        method: 'DELETE',
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (res.ok) {
+                        this.rows = this.rows.filter(r => r.id !== row.id);
+                    } else {
+                        row._deleting = false;
+                        const body = await res.json().catch(() => ({}));
+                        alert(body.message || `Delete failed (HTTP ${res.status}).`);
+                    }
+                } catch (e) {
+                    row._deleting = false;
+                    alert(`Delete failed: ${e.message}`);
+                }
             },
         };
     }

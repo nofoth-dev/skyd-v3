@@ -265,12 +265,20 @@
                         ▶ Start workflow
                     </button>
                 @endif
-                <a href="{{ route('templates.page') }}"
-                   class="text-[11px] text-slate-500 hover:text-slate-700 inline-flex items-center gap-1"
-                   title="The task list is owned by the workflow template — open Templates to add or remove tasks.">
-                    <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                    Structure managed in template
-                </a>
+                @if($workflow->template_id)
+                    {{-- Only show this hint when the workflow was actually
+                         materialised from a template — otherwise it lies to
+                         the user on blank workflows ("Structure managed in
+                         template" when no template is attached). --}}
+                    <a href="{{ route('templates.page') }}"
+                       class="text-[11px] text-slate-500 hover:text-slate-700 inline-flex items-center gap-1"
+                       title="The task list is owned by the workflow template — open Templates to add or remove tasks.">
+                        <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                        Structure managed in template
+                    </a>
+                @else
+                    <span class="text-[11px] text-slate-400 italic">Blank workflow — apply a template from the Templates page to populate tasks.</span>
+                @endif
             </div>
 
             {{-- The "add task to workflow" overlay is gone on purpose — the
