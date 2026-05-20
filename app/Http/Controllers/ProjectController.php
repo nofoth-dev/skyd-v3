@@ -1,0 +1,92 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Project;
+use App\Models\WorkflowTemplate;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+
+class ProjectController extends Controller
+{
+    public function index(): JsonResponse
+    {
+        return response()->json(
+            Project::with(['client', 'workflow'])->latest()->get()
+        );
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'client_id'   => ['required', 'exists:clients,id'],
+            'name'        => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'status'      => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            'sign_date'   => ['nullable', 'date'],
+            'start_date'  => ['nullable', 'date'],
+            'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
+            'area'        => ['sometimes', 'integer', 'min:0'],
+            'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'template_id' => ['nullable', 'exists:workflow_templates,id'],
+        ]);
+
+        $templateId = $data['template_id'] ?? null;
+        unset($data['template_id']);
+
+        $project = Project::create($data);
+
+        // Optional: apply a workflow template right after creation.
+        // The template's applyToProject() auto-starts the workflow and opens the first task.
+        if ($templateId) {
+            $template = WorkflowTemplate::find($templateId);
+            $template?->applyToProject($project);
+        }
+
+        return response()->json($project->load(['client', 'workflow.tasks']), 201);
+    }
+
+    public function show(Project $project): JsonResponse
+    {
+        return response()->json(
+            $project->load(['client', 'workflow.tasks'])
+        );
+    }
+
+    public function update(Request $request, Project $project): JsonResponse
+    {
+        $data = $request->validate([
+            'name'        => ['sometimes', 'string', 'max:255'],
+            'description' => ['nullable', 'string'],
+            'status'      => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            'sign_date'   => ['nullable', 'date'],
+            'start_date'  => ['nullable', 'date'],
+            'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
+            'area'        => ['sometimes', 'integer', 'min:0'],
+            'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'client_id'   => ['sometimes', 'exists:clients,id'],
+        ]);
+
+        // Priority changes the *client-promised* hours stored on each task
+        // (case × priority). LOD/area only change the *actual* hours applied
+        // by TaskScheduler at Q-time, so they don't touch expected_hours —
+        // but they do shift the schedule chain, so the cascade still runs.
+        $changedKeys = array_keys($data);
+
+        DB::transaction(function () use ($project, $data, $changedKeys) {
+            $project->update($data);
+            $project->recomputeAfterFactorChange($changedKeys);
+        });
+
+        return response()->json($project->fresh()->load(['client', 'workflow']));
+    }
+
+    public function destroy(Project $project): JsonResponse
+    {
+        $project->delete();
+
+        return response()->json(null, 204);
+    }
+}

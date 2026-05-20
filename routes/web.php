@@ -1,0 +1,94 @@
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\ClientController;
+use App\Http\Controllers\ProjectController;
+use App\Http\Controllers\TsrController;
+use App\Http\Controllers\NotificationController;
+use App\Http\Controllers\SubtaskController;
+use App\Http\Controllers\TaskCaseRequestController;
+use App\Http\Controllers\UserController;
+use App\Http\Controllers\WorkflowController;
+use App\Http\Controllers\WorkflowTaskController;
+use App\Http\Controllers\WorkflowTemplateController;
+use Illuminate\Support\Facades\Route;
+
+// Guest
+Route::middleware('guest')->group(function () {
+    Route::get('/login',  [AuthController::class, 'showLogin'])->name('login');
+    Route::post('/login', [AuthController::class, 'login']);
+});
+
+Route::post('/logout', [AuthController::class, 'logout'])
+    ->middleware('auth')
+    ->name('logout');
+
+// Authenticated app
+Route::middleware('auth')->group(function () {
+    Route::view('/',              'dashboard')->name('dashboard');
+    Route::view('/crm',           'crm')->name('crm');
+    Route::view('/sheet',         'sheet')->name('sheet');
+    Route::view('/projects-page', 'projects')->name('projects.page');
+    Route::get('/projects-page/{project}', function (\App\Models\Project $project) {
+        return view('project-detail', ['project' => $project]);
+    })->name('projects.detail');
+    Route::view('/clients-page',  'clients')->name('clients.page');
+    Route::view('/tsr-page',      'tsr')->name('tsr.page');
+    Route::view('/templates',     'templates')->name('templates.page');
+    Route::view('/approvals',     'approvals')->name('approvals.page');
+    Route::view('/employees',     'employees')->name('employees.page');
+
+    // Admin: employee management
+    Route::get('/users',                       [UserController::class, 'index'])->name('users.index');
+    Route::post('/users',                      [UserController::class, 'store'])->name('users.store');
+    Route::patch('/users/{user}',              [UserController::class, 'update'])->name('users.update');
+    Route::post('/users/{user}/password',      [UserController::class, 'resetPassword'])->name('users.password');
+    Route::delete('/users/{user}',             [UserController::class, 'destroy'])->name('users.destroy');
+
+    // Case-change request flow
+    Route::post('/tasks/{task}/case-requests', [TaskCaseRequestController::class, 'store'])->name('case-requests.store');
+    Route::get('/case-requests',                       [TaskCaseRequestController::class, 'index'])->name('case-requests.index');
+    Route::post('/case-requests/{caseRequest}/approve',[TaskCaseRequestController::class, 'approve'])->name('case-requests.approve');
+    Route::post('/case-requests/{caseRequest}/reject', [TaskCaseRequestController::class, 'reject'])->name('case-requests.reject');
+    Route::patch('/case-requests/{caseRequest}/note',  [TaskCaseRequestController::class, 'updateNote'])->name('case-requests.note');
+
+    // Notifications
+    Route::get('/notifications',              [NotificationController::class, 'index'])->name('notifications.index');
+    Route::post('/notifications/{id}/read',   [NotificationController::class, 'markRead'])->name('notifications.read');
+    Route::post('/notifications/read-all',    [NotificationController::class, 'markAllRead'])->name('notifications.read-all');
+
+    Route::apiResource('projects', ProjectController::class);
+    Route::apiResource('clients',  ClientController::class);
+    Route::apiResource('tsrs',     TsrController::class);
+
+    Route::apiResource('workflow-templates', WorkflowTemplateController::class)
+        ->parameters(['workflow-templates' => 'template']);
+    Route::post('workflow-templates/{template}/tasks',  [WorkflowTemplateController::class, 'storeTask'])->name('workflow-templates.tasks.store');
+    Route::patch('workflow-template-tasks/{task}',      [WorkflowTemplateController::class, 'updateTask'])->name('workflow-template-tasks.update');
+    Route::delete('workflow-template-tasks/{task}',     [WorkflowTemplateController::class, 'destroyTask'])->name('workflow-template-tasks.destroy');
+    Route::put('workflow-template-tasks/{task}/prerequisites', [WorkflowTemplateController::class, 'syncTaskPrerequisites'])->name('workflow-template-tasks.prerequisites');
+    Route::post('projects/{project}/apply-template',    [WorkflowTemplateController::class, 'applyToProject'])->name('projects.apply-template');
+
+    Route::apiResource('workflows', WorkflowController::class)->except(['index']);
+    Route::post('workflows/{workflow}/start', [WorkflowController::class, 'start'])
+        ->name('workflows.start');
+    Route::post('workflows/{workflow}/tasks', [WorkflowTaskController::class, 'store'])
+        ->name('workflows.tasks.store');
+
+    Route::prefix('tasks')->name('tasks.')->group(function () {
+        Route::post('reorder',              [WorkflowTaskController::class, 'reorder'])->name('reorder');
+        Route::get('{task}',                [WorkflowTaskController::class, 'show'])->name('show');
+        Route::patch('{task}',              [WorkflowTaskController::class, 'update'])->name('update');
+        Route::delete('{task}',             [WorkflowTaskController::class, 'destroy'])->name('destroy');
+        Route::post('{task}/start',         [WorkflowTaskController::class, 'start'])->name('start');
+        Route::post('{task}/complete',      [WorkflowTaskController::class, 'complete'])->name('complete');
+        Route::put('{task}/prerequisites',  [WorkflowTaskController::class, 'syncPrerequisites'])->name('prerequisites');
+        Route::post('{task}/subtasks',      [SubtaskController::class, 'store'])->name('subtasks.store');
+    });
+
+    Route::prefix('subtasks')->name('subtasks.')->group(function () {
+        Route::patch('{subtask}',          [SubtaskController::class, 'update'])->name('update');
+        Route::delete('{subtask}',         [SubtaskController::class, 'destroy'])->name('destroy');
+        Route::post('{subtask}/complete',  [SubtaskController::class, 'complete'])->name('complete');
+    });
+});

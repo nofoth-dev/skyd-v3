@@ -1,0 +1,295 @@
+<?php
+
+namespace App\Models;
+
+use App\Notifications\TaskOpenedNotification;
+use App\Services\FactorCalculator;
+use App\Services\TaskScheduler;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The "root" task of a workflow. Carries case / method / factor / hours.
+ * Subtasks live in their own table — see {@see Subtask} — and are reached
+ * via the subtasks() relation. Workflow tasks have no concept of nesting
+ * themselves anymore.
+ */
+class WorkflowTask extends Model
+{
+    protected $fillable = [
+        'workflow_id',
+        'name',
+        'description',
+        'position',
+        'order',
+        'status',
+        'employee_status',
+        'assigned_to',
+        'tsr_id',
+        'case',
+        'assigned_date',
+        'queue_order',
+        'expected_hours',
+        'employee_hours_factor',
+        'client_expected_finish',
+        'actual_expected_finish',
+        'manual_override_finish',
+        'delay_working_days',
+        'opened_at',
+        'started_at',
+        'completed_at',
+    ];
+
+    protected $casts = [
+        'assigned_date'          => 'date',
+        'expected_hours'         => 'decimal:2',
+        'employee_hours_factor'  => 'decimal:3',
+        'client_expected_finish' => 'datetime',
+        'actual_expected_finish' => 'datetime',
+        'manual_override_finish' => 'datetime',
+        'opened_at'              => 'datetime',
+        'started_at'             => 'datetime',
+        'completed_at'           => 'datetime',
+    ];
+
+    protected static function booted(): void
+    {
+        // expected_hours stores *client-promised* hours (TSR base × case × priority).
+        // LOD/area do not enter this number — they only scale the actual work
+        // the assignee performs, which TaskScheduler applies separately for Q.
+        static::creating(function (WorkflowTask $task) {
+            if ($task->tsr_id && $task->expected_hours === null) {
+                $base = (float) (optional(Tsr::find($task->tsr_id))->expect_hours ?? 0);
+                if ($base > 0) {
+                    $task->setRelation('workflow', $task->workflow()->with('project.client')->first());
+                    $task->expected_hours = app(FactorCalculator::class)->clientHours($base, $task);
+                }
+            }
+        });
+
+        // Recalc expected_hours when `case` or `tsr_id` changes, UNLESS the
+        // user is explicitly overriding expected_hours in the same save
+        // (manual override wins).
+        static::updating(function (WorkflowTask $task) {
+            $factorInputsChanged = $task->isDirty('case') || $task->isDirty('tsr_id');
+            $userOverrideHours   = $task->isDirty('expected_hours');
+
+            if ($factorInputsChanged && ! $userOverrideHours && $task->tsr_id) {
+                $base = (float) (optional(Tsr::find($task->tsr_id))->expect_hours ?? 0);
+                if ($base > 0) {
+                    $task->setRelation('workflow', $task->workflow()->with('project.client')->first());
+                    $task->expected_hours = app(FactorCalculator::class)->clientHours($base, $task);
+                }
+            }
+        });
+
+        // Whenever the parent's hours change, re-slice every subtask so the
+        // sum stays equal to the parent.
+        static::updated(function (WorkflowTask $task) {
+            if ($task->wasChanged('expected_hours') && $task->subtasks()->exists()) {
+                Subtask::rebalanceFor($task->id);
+            }
+        });
+
+        // The TSR catalog is the source of truth for subtasks. Whenever a
+        // main task is created with a TSR that has subtask-kind TSRs
+        // registered under it, materialize those subtasks automatically.
+        // Engineers/admins never add subtasks by hand in the workflow.
+        static::created(function (WorkflowTask $task) {
+            if (! $task->tsr_id) {
+                return;
+            }
+            $subtaskTsrs = Tsr::where('parent_tsr_id', $task->tsr_id)
+                ->where('kind', 'subtask')
+                ->orderBy('name')
+                ->get();
+            foreach ($subtaskTsrs as $i => $stsr) {
+                Subtask::create([
+                    'task_id' => $task->id,
+                    'tsr_id'  => $stsr->id,
+                    'name'    => $stsr->name,
+                    'order'   => $i,
+                    'status'  => 'locked',
+                ]);
+            }
+        });
+
+        static::saved(function (WorkflowTask $task) {
+            $changes = array_keys($task->getChanges());
+
+            if (in_array('assigned_to', $changes, true)
+                && $task->status === 'open'
+                && $task->assigned_to) {
+                $task->notifyAssignee();
+            }
+
+            $scheduleFields = [
+                'assigned_to', 'tsr_id', 'assigned_date', 'expected_hours',
+                'employee_hours_factor', 'manual_override_finish',
+            ];
+
+            if (! array_intersect($scheduleFields, $changes)) {
+                return;
+            }
+
+            $scheduler = TaskScheduler::fromConfig();
+            $scheduler->recompute($task);
+
+            if ($task->assigned_to) {
+                $scheduler->recomputeAssigneeQueue($task->assigned_to);
+            }
+        });
+    }
+
+    public function workflow(): BelongsTo
+    {
+        return $this->belongsTo(Workflow::class);
+    }
+
+    public function subtasks(): HasMany
+    {
+        return $this->hasMany(Subtask::class, 'task_id')->orderBy('order');
+    }
+
+    public function assignee(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'assigned_to');
+    }
+
+    public function tsr(): BelongsTo
+    {
+        return $this->belongsTo(Tsr::class);
+    }
+
+    public function caseRequests(): HasMany
+    {
+        return $this->hasMany(TaskCaseRequest::class, 'task_id')->latest();
+    }
+
+    public function prerequisites(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            WorkflowTask::class,
+            'workflow_task_dependencies',
+            'task_id',
+            'depends_on_task_id'
+        );
+    }
+
+    public function dependents(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            WorkflowTask::class,
+            'workflow_task_dependencies',
+            'depends_on_task_id',
+            'task_id'
+        );
+    }
+
+    /**
+     * Pure prerequisite DAG: a root task is ready as soon as every task it
+     * depends on is done. Subtasks open with their parent; they don't gate
+     * other root tasks.
+     */
+    public function isReady(): bool
+    {
+        return ! $this->prerequisites()->where('status', '!=', 'done')->exists();
+    }
+
+    public function openIfReady(): bool
+    {
+        if ($this->status !== 'locked') {
+            return false;
+        }
+        if (! $this->isReady()) {
+            return false;
+        }
+        $this->update([
+            'status' => 'open',
+            'opened_at' => now(),
+        ]);
+
+        $this->notifyAssignee();
+
+        // If this task has subtasks, advance to in_progress and open every
+        // subtask (which notifies each subtask's assignee). The phase only
+        // finishes when admin/PM clicks "Mark done".
+        $subs = $this->subtasks()->where('status', 'locked')->get();
+        if ($subs->isNotEmpty()) {
+            $this->update([
+                'status'     => 'in_progress',
+                'started_at' => $this->started_at ?? now(),
+            ]);
+
+            foreach ($subs as $sub) {
+                $sub->open();
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Send a TaskOpenedNotification to the current assignee, if any.
+     */
+    public function notifyAssignee(): void
+    {
+        if (! $this->assigned_to || $this->status !== 'open') {
+            return;
+        }
+
+        $user = $this->assignee()->first();
+        if (! $user) return;
+
+        $this->loadMissing(['workflow.project.client']);
+        Notification::send($user, new TaskOpenedNotification($this));
+    }
+
+    public function start(): void
+    {
+        if ($this->status !== 'open') {
+            return;
+        }
+        $this->update([
+            'status' => 'in_progress',
+            'started_at' => $this->started_at ?? now(),
+        ]);
+    }
+
+    public function complete(): void
+    {
+        if ($this->status === 'done') {
+            return;
+        }
+
+        // A phase only finishes after every subtask under it is done.
+        // Subtasks ARE the work; the phase is just their container.
+        $pendingSub = $this->subtasks()
+            ->whereIn('status', ['locked', 'open', 'in_progress'])
+            ->count();
+        if ($pendingSub > 0) {
+            throw new \DomainException(
+                "Can't mark this task done — {$pendingSub} subtask(s) are still open. Finish them first."
+            );
+        }
+
+        DB::transaction(function () {
+            $this->update([
+                'status' => 'done',
+                'started_at' => $this->started_at ?? now(),
+                'completed_at' => now(),
+            ]);
+
+            // Open every dependent — DAG cascade.
+            foreach ($this->dependents()->where('status', 'locked')->get() as $dependent) {
+                $dependent->openIfReady();
+            }
+
+            $this->workflow?->refreshCompletion();
+        });
+    }
+}

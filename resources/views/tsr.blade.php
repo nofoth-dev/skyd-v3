@@ -1,0 +1,495 @@
+@php
+    use App\Models\Tsr;
+    use App\Models\User;
+
+    $rows = Tsr::with(['eligibleUsers:id,name,role', 'parentTsr:id,name'])->orderBy('kind')->orderBy('name')->get()->map(fn ($t) => [
+        'id'                  => $t->id,
+        'name'                => $t->name,
+        'method'              => $t->method,
+        'kind'                => $t->kind,
+        'parent_tsr_id'       => $t->parent_tsr_id,
+        'parent_tsr_name'     => $t->parentTsr?->name,
+        'expect_hours'        => $t->expect_hours,
+        'actual_hours'        => $t->actual_hours,
+        'factor'              => $t->factor,
+        'KPI'                 => $t->KPI,
+        'case'                => $t->case,
+        'eligible_user_ids'   => $t->eligibleUsers->pluck('id')->map(fn ($id) => (int) $id)->values(),
+        'eligible_users'      => $t->eligibleUsers->map(fn ($u) => [
+            'id'   => (int) $u->id,
+            'name' => $u->name,
+            'role' => $u->role,
+        ])->values(),
+    ]);
+
+    // Anyone whose role list (primary + secondary) includes engineer or
+    // freelancer can be picked for a TSR. A PM who also wears the engineer
+    // hat shows up here exactly like a primary engineer.
+    $eligibleRoles = ['engineer', 'freelancer'];
+    $employees = User::with('secondaryRoles')
+        ->where(function ($q) use ($eligibleRoles) {
+            $q->whereIn('role', $eligibleRoles)
+              ->orWhereHas('secondaryRoles', fn ($q) => $q->whereIn('role', $eligibleRoles));
+        })
+        ->orderBy('name')
+        ->get(['id', 'name', 'role'])
+        ->map(fn ($u) => [
+            'id'    => (int) $u->id,
+            'name'  => $u->name,
+            // Show the combined role list so it's clear a PM has the engineer hat too.
+            'role'  => implode(' · ', $u->roleList()),
+        ])
+        ->values();
+@endphp
+
+<x-layout heading="TSR Catalog" subheading="{{ $rows->count() }} task types · source of truth for hours, method, and qualified engineers">
+
+    <div x-data="tsrGrid({{ Js::from($rows) }}, {{ Js::from($employees) }})" class="space-y-5">
+
+        <x-page-hero
+            eyebrow="Source of truth"
+            title='Every task <span class="text-gradient">DNA</span>, defined once.'
+            subtitle="Main TSRs carry client/actual hours. Subtask TSRs are labels for subtasks under a phase — they carry no hours (hours come from slicing the parent)."
+            tone="emerald">
+            <button @click="adding = true"
+                    class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] transition px-4 py-2 shadow-lg">
+                <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
+                New TSR
+            </button>
+        </x-page-hero>
+
+        {{-- Add TSR row --}}
+        <div x-show="adding" x-cloak x-transition
+             class="bg-white border-2 border-dashed border-sky-300 rounded-xl p-4 shadow-sm">
+            <div class="grid grid-cols-1 md:grid-cols-6 gap-2">
+                <input x-model="draft.name" placeholder="TSR name *" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
+                <select x-model="draft.kind" class="text-sm border-slate-300 rounded-lg px-3 py-2"
+                        title="Main = top-level phase with its own hours. Subtask = label-only under a phase.">
+                    <option value="main">Main task</option>
+                    <option value="subtask">Subtask (no hours)</option>
+                </select>
+                {{-- Subtask: pick the main TSR it sits under. Main: pick the method. --}}
+                <template x-if="draft.kind !== 'subtask'">
+                    <select x-model="draft.method" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                        <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option>
+                    </select>
+                </template>
+                <template x-if="draft.kind === 'subtask'">
+                    <select x-model="draft.parent_tsr_id" class="text-sm border-slate-300 rounded-lg px-3 py-2"
+                            title="Which main TSR this subtask sits under — method/factor come from it.">
+                        <option value="">— Under main TSR —</option>
+                        <template x-for="m in mainRows()" :key="m.id">
+                            <option :value="m.id" x-text="m.name"></option>
+                        </template>
+                    </select>
+                </template>
+                <input type="number" x-model.number="draft.expect_hours"
+                       :disabled="draft.kind === 'subtask'"
+                       :placeholder="draft.kind === 'subtask' ? 'n/a' : 'Client hours *'"
+                       title="Hours we commit to the client (ignored for subtask TSRs)" min="0"
+                       class="text-sm border-slate-300 rounded-lg px-3 py-2 disabled:bg-slate-50 disabled:text-slate-300">
+                <input type="number" x-model.number="draft.KPI" placeholder="KPI" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+            </div>
+            <div class="mt-3 flex items-center gap-2 justify-end">
+                <button @click="adding = false; resetDraft()" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+                <button @click="create()" :disabled="!draft.name
+                            || (draft.kind === 'main' && !draft.expect_hours)
+                            || (draft.kind === 'subtask' && !draft.parent_tsr_id)"
+                        class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+                    Save TSR
+                </button>
+            </div>
+            <div x-show="error" x-text="error" class="mt-2 text-xs text-rose-600"></div>
+        </div>
+
+        {{-- Eligibility modal --}}
+        <div x-show="eligOpen" x-cloak x-transition.opacity
+             class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div @click.outside="closeElig()"
+                 x-transition:enter="transition ease-out duration-200"
+                 x-transition:enter-start="opacity-0 scale-95"
+                 x-transition:enter-end="opacity-100 scale-100"
+                 class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-base font-semibold">Eligible engineers</h3>
+                        <p class="text-xs text-slate-500" x-text="eligTask?.name"></p>
+                    </div>
+                    <button @click="closeElig()" class="text-slate-400 hover:text-slate-700 p-1">
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <div class="p-5">
+                    <p class="text-xs text-slate-500 mb-3">Pick the engineers qualified for this task type. When assigning this TSR on a project, only these names will appear in the Assignee dropdown. <strong>Leave empty</strong> to allow anyone.</p>
+                    <div class="max-h-72 overflow-y-auto space-y-1 -mx-1">
+                        <template x-for="u in employees" :key="u.id">
+                            <label class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-slate-50 cursor-pointer transition">
+                                <input type="checkbox" :value="u.id"
+                                       :checked="eligSelected.includes(u.id)"
+                                       @change="toggleElig(u.id)"
+                                       class="rounded border-slate-300 text-indigo-500 focus:ring-indigo-400">
+                                <div class="h-7 w-7 rounded-full bg-gradient-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-[11px] font-semibold">
+                                    <span x-text="u.name[0].toUpperCase()"></span>
+                                </div>
+                                <div class="flex-1 min-w-0">
+                                    <div class="text-sm font-medium truncate" x-text="u.name"></div>
+                                    <div class="text-[10px] uppercase tracking-wide text-slate-400" x-text="u.role"></div>
+                                </div>
+                            </label>
+                        </template>
+                        <template x-if="employees.length === 0">
+                            <div class="text-sm text-slate-400 text-center py-6">No engineers yet.</div>
+                        </template>
+                    </div>
+                </div>
+                <div class="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex justify-between items-center">
+                    <button @click="eligSelected = []" class="text-xs text-slate-500 hover:underline">Clear all (open to everyone)</button>
+                    <div class="flex gap-2">
+                        <button @click="closeElig()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-1.5">Cancel</button>
+                        <button @click="saveElig()" :disabled="eligBusy"
+                                class="text-sm font-semibold text-white bg-gradient-to-r from-emerald-500 to-teal-500 disabled:opacity-50 hover:scale-[1.02] rounded-xl px-4 py-1.5 shadow transition">
+                            <span x-show="!eligBusy">Save</span>
+                            <span x-show="eligBusy" x-cloak>Saving…</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {{-- ============ Main TSRs table ============ --}}
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2">
+            <div class="px-4 py-3 bg-violet-50/40 border-b border-slate-200 flex items-center gap-3">
+                <span class="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700">main</span>
+                <h3 class="text-sm font-semibold">Main task TSRs</h3>
+                <span class="text-xs text-slate-500">Carry hours, case, factor — the time-bearing source for workflow phases.</span>
+                <span class="ml-auto text-xs text-slate-500 tabular-nums" x-text="`${mainRows().length} type${mainRows().length === 1 ? '' : 's'}`"></span>
+            </div>
+            <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                        <th class="px-3 py-2.5 text-left">Name</th>
+                        <th class="px-3 py-2.5 text-left">Method</th>
+                        <th class="px-3 py-2.5 text-right" title="Hours we commit to the client (must be ≥ actual h)">Client h</th>
+                        <th class="px-3 py-2.5 text-right" title="Real hours the task takes internally (must be ≤ client h)">Actual h</th>
+                        <th class="px-3 py-2.5 text-right" title="Client h − Actual h. Positive = healthy buffer.">Buffer</th>
+                        <th class="px-3 py-2.5 text-right">Factor</th>
+                        <th class="px-3 py-2.5 text-right">KPI</th>
+                        <th class="px-3 py-2.5 text-left">Case</th>
+                        <th class="px-3 py-2.5 text-left">Engineers</th>
+                        <th class="px-3 py-2.5 w-12"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="row in mainRows()" :key="row.id">
+                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
+                            <td class="px-3 py-1.5">
+                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model="row.name" @change="save(row, 'name')">
+                            </td>
+                            <td class="px-3 py-1.5">
+                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                        x-model="row.method" @change="save(row, 'method')">
+                                    <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option>
+                                </select>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <input type="number" min="0"
+                                       :class="bufferOk(row) ? '' : 'ring-2 ring-rose-300 bg-rose-50'"
+                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model.number="row.expect_hours" @change="save(row, 'expect_hours')">
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <input type="number" min="0"
+                                       :class="bufferOk(row) ? '' : 'ring-2 ring-rose-300 bg-rose-50'"
+                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model.number="row.actual_hours" @change="save(row, 'actual_hours')">
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <template x-if="row.expect_hours != null && row.actual_hours != null">
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] tabular-nums"
+                                          :class="bufferOk(row) ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
+                                          :title="bufferOk(row) ? 'Healthy buffer' : 'Client h must be ≥ actual h'">
+                                        <template x-if="!bufferOk(row)">
+                                            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+                                        </template>
+                                        <span x-text="(row.expect_hours - row.actual_hours) + 'h'"></span>
+                                    </span>
+                                </template>
+                                <span x-show="row.expect_hours == null || row.actual_hours == null" class="text-slate-300">—</span>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <input type="number" step="0.01" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model.number="row.factor" @change="save(row, 'factor')">
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <input type="number" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model.number="row.KPI" @change="save(row, 'KPI')">
+                            </td>
+                            <td class="px-3 py-1.5">
+                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                        x-model="row.case" @change="save(row, 'case')">
+                                    <option>Normal</option><option>edit</option><option>redesign</option>
+                                </select>
+                            </td>
+                            <td class="px-3 py-1.5">
+                                {{-- If this main TSR has subtasks under it, the work is broken
+                                     down and engineers are chosen on each subtask. The parent
+                                     button is replaced with an informational chip. --}}
+                                <template x-if="hasSubtasks(row)">
+                                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[11px]"
+                                          :title="`${subtaskCount(row)} subtask(s) registered — pick engineers on the subtask rows below.`">
+                                        <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 6h10M7 12h6M7 18h4"/></svg>
+                                        broken into <span x-text="subtaskCount(row)"></span> subtask<span x-show="subtaskCount(row) !== 1">s</span>
+                                    </span>
+                                </template>
+                                <template x-if="!hasSubtasks(row)">
+                                    <button @click="openElig(row)"
+                                            class="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition">
+                                        <template x-if="row.eligible_users.length === 0">
+                                            <span class="text-[10px] uppercase tracking-wide text-slate-500">all engineers</span>
+                                        </template>
+                                        <template x-if="row.eligible_users.length > 0">
+                                            <div class="flex items-center gap-1.5">
+                                                <div class="flex -space-x-1.5">
+                                                    <template x-for="u in row.eligible_users.slice(0, 3)" :key="u.id">
+                                                        <div class="h-5 w-5 rounded-full bg-gradient-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-[9px] font-semibold ring-2 ring-white">
+                                                            <span x-text="u.name[0].toUpperCase()"></span>
+                                                        </div>
+                                                    </template>
+                                                    <template x-if="row.eligible_users.length > 3">
+                                                        <div class="h-5 w-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[9px] font-semibold ring-2 ring-white">
+                                                            +<span x-text="row.eligible_users.length - 3"></span>
+                                                        </div>
+                                                    </template>
+                                                </div>
+                                                <span class="text-[11px] text-slate-600"><span x-text="row.eligible_users.length"></span> engineer<span x-show="row.eligible_users.length !== 1">s</span></span>
+                                            </div>
+                                        </template>
+                                    </button>
+                                </template>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
+                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
+                                </button>
+                            </td>
+                        </tr>
+                    </template>
+                    <tr x-show="mainRows().length === 0">
+                        <td colspan="10" class="py-10 text-center text-slate-400">No main TSRs yet — click <strong>+ New TSR</strong>.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        {{-- ============ Subtask TSRs table ============ --}}
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-3">
+            <div class="px-4 py-3 bg-indigo-50/40 border-b border-slate-200 flex items-center gap-3">
+                <span class="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700">subtask</span>
+                <h3 class="text-sm font-semibold">Subtask TSRs</h3>
+                <span class="text-xs text-slate-500">Labels for subtasks under a main task — they don't carry hours of their own.</span>
+                <span class="ml-auto text-xs text-slate-500 tabular-nums" x-text="`${subtaskRows().length} type${subtaskRows().length === 1 ? '' : 's'}`"></span>
+            </div>
+            <table class="w-full text-sm">
+                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                        <th class="px-3 py-2.5 text-left">Name</th>
+                        <th class="px-3 py-2.5 text-left" title="Which main TSR this subtask sits under — method/factor come from it.">Under (main TSR)</th>
+                        <th class="px-3 py-2.5 text-left">Engineers</th>
+                        <th class="px-3 py-2.5 w-32 text-right">Promote</th>
+                        <th class="px-3 py-2.5 w-12"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="row in subtaskRows()" :key="row.id">
+                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
+                            <td class="px-3 py-1.5">
+                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                       x-model="row.name" @change="save(row, 'name')">
+                            </td>
+                            <td class="px-3 py-1.5">
+                                <select x-model="row.parent_tsr_id" @change="save(row, 'parent_tsr_id')"
+                                        x-init="$nextTick(() => { $el.value = row.parent_tsr_id })"
+                                        :class="row.parent_tsr_id ? 'text-slate-700' : 'text-rose-600'"
+                                        class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none">
+                                    <option value="">— pick a main TSR —</option>
+                                    <template x-for="m in mainRows()" :key="m.id">
+                                        <option :value="m.id" x-text="m.name"></option>
+                                    </template>
+                                </select>
+                                <span x-show="row.parent_tsr_id" class="text-[10px] uppercase tracking-widest text-slate-400 ml-1"
+                                      :title="`Method inherited: ${mainRows().find(m => m.id === row.parent_tsr_id)?.method ?? '—'}`">
+                                    method: <span x-text="mainRows().find(m => m.id === row.parent_tsr_id)?.method ?? '—'"></span>
+                                </span>
+                            </td>
+                            <td class="px-3 py-1.5">
+                                <button @click="openElig(row)"
+                                        class="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition">
+                                    <template x-if="row.eligible_users.length === 0">
+                                        <span class="text-[10px] uppercase tracking-wide text-slate-500">all engineers</span>
+                                    </template>
+                                    <template x-if="row.eligible_users.length > 0">
+                                        <div class="flex items-center gap-1.5">
+                                            <div class="flex -space-x-1.5">
+                                                <template x-for="u in row.eligible_users.slice(0, 3)" :key="u.id">
+                                                    <div class="h-5 w-5 rounded-full bg-gradient-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-[9px] font-semibold ring-2 ring-white">
+                                                        <span x-text="u.name[0].toUpperCase()"></span>
+                                                    </div>
+                                                </template>
+                                                <template x-if="row.eligible_users.length > 3">
+                                                    <div class="h-5 w-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-[9px] font-semibold ring-2 ring-white">
+                                                        +<span x-text="row.eligible_users.length - 3"></span>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                            <span class="text-[11px] text-slate-600"><span x-text="row.eligible_users.length"></span> engineer<span x-show="row.eligible_users.length !== 1">s</span></span>
+                                        </div>
+                                    </template>
+                                </button>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <button @click="row.kind = 'main'; save(row, 'kind')"
+                                        class="text-[11px] text-violet-700 hover:underline" title="Convert this subtask TSR into a main TSR — gives it hours/case/factor.">
+                                    → make main
+                                </button>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
+                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
+                                </button>
+                            </td>
+                        </tr>
+                    </template>
+                    <tr x-show="subtaskRows().length === 0">
+                        <td colspan="5" class="py-10 text-center text-slate-400">No subtask TSRs yet — add one by setting <strong>Kind = Subtask</strong> when creating.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+    function tsrGrid(initial, employees) {
+        return {
+            rows: initial.map(r => ({ ...r, _saving: false })),
+            employees,
+            adding: false,
+            error: '',
+            draft: { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal', KPI: null },
+
+            // Eligibility modal
+            eligOpen: false,
+            eligTask: null,
+            eligSelected: [],
+            eligBusy: false,
+
+            resetDraft() { this.draft = { name: '', kind: 'main', method: 'waterfall', expect_hours: 0, case: 'Normal', KPI: null }; this.error = ''; },
+            csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+
+            // Split helpers so the catalog renders main and subtask TSRs in
+            // two distinct tables — they have very different shapes.
+            mainRows()    { return this.rows.filter(r => (r.kind ?? 'main') !== 'subtask'); },
+            subtaskRows() { return this.rows.filter(r => (r.kind ?? 'main') === 'subtask'); },
+
+            // A main TSR with at least one subtask TSR registered under it
+            // has its work broken down — engineers are picked per-subtask,
+            // not on the parent.
+            hasSubtasks(row) {
+                return this.subtaskRows().some(s => String(s.parent_tsr_id) === String(row.id));
+            },
+            subtaskCount(row) {
+                return this.subtaskRows().filter(s => String(s.parent_tsr_id) === String(row.id)).length;
+            },
+
+            // Client hours must always be at least the actual internal hours
+            // — the gap is the buffer we promise the client. Returning true
+            // when either side is null lets the row look neutral while the
+            // user is still typing.
+            bufferOk(row) {
+                if (row.expect_hours == null || row.actual_hours == null) return true;
+                return Number(row.expect_hours) >= Number(row.actual_hours);
+            },
+
+            openElig(row) {
+                this.eligTask     = row;
+                this.eligSelected = [...(row.eligible_user_ids || [])];
+                this.eligOpen     = true;
+            },
+            closeElig() {
+                this.eligOpen = false; this.eligTask = null; this.eligSelected = [];
+            },
+            toggleElig(id) {
+                const idx = this.eligSelected.indexOf(id);
+                if (idx >= 0) this.eligSelected.splice(idx, 1);
+                else          this.eligSelected.push(id);
+            },
+            async saveElig() {
+                this.eligBusy = true;
+                try {
+                    const res = await fetch(`/tsrs/${this.eligTask.id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ eligible_user_ids: this.eligSelected }),
+                    });
+                    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                    const fresh = await res.json();
+                    this.eligTask.eligible_user_ids = (fresh.eligible_users || []).map(u => u.id);
+                    this.eligTask.eligible_users    = fresh.eligible_users || [];
+                    this.closeElig();
+                } catch (e) {
+                    alert(e.message);
+                } finally {
+                    this.eligBusy = false;
+                }
+            },
+
+            async create() {
+                this.error = '';
+                try {
+                    const payload = Object.fromEntries(Object.entries(this.draft).filter(([,v]) => v !== '' && v !== null));
+                    const res = await fetch('/tsrs', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || JSON.stringify(body.errors || body));
+                    }
+                    const fresh = await res.json();
+                    this.rows.push({ ...fresh, eligible_users: [], eligible_user_ids: [], _saving: false });
+                    this.adding = false;
+                    this.resetDraft();
+                } catch (e) { this.error = e.message; }
+            },
+            async save(row, field) {
+                row._saving = true;
+                try {
+                    let value = row[field];
+                    if (value === '') value = null;
+                    // Coerce IDs to numbers — the server's `integer` rule
+                    // tolerates strings, but other places may not.
+                    if (field === 'parent_tsr_id' && value !== null) value = Number(value);
+                    const payload = { [field]: value };
+
+                    const res = await fetch(`/tsrs/${row.id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        const detail = body.errors ? Object.values(body.errors).flat().join(' ') : (body.message || `HTTP ${res.status}`);
+                        throw new Error(`Save failed: ${detail}`);
+                    }
+                } catch (e) { alert(e.message); } finally { row._saving = false; }
+            },
+            async remove(row) {
+                if (!confirm(`Delete TSR "${row.name}"?`)) return;
+                const res = await fetch(`/tsrs/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
+                if (res.ok) this.rows = this.rows.filter(r => r.id !== row.id);
+            },
+        };
+    }
+    </script>
+</x-layout>

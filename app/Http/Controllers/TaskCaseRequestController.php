@@ -1,0 +1,142 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\TaskCaseRequest;
+use App\Models\User;
+use App\Models\WorkflowTask;
+use App\Notifications\CaseRequestCreatedNotification;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Validation\Rule;
+
+class TaskCaseRequestController extends Controller
+{
+    /**
+     * Engineer submits a request to change a task's case to edit/redesign.
+     * Admins/PMs don't use this — they change `case` directly via PATCH /tasks/{id}.
+     */
+    public function store(Request $request, WorkflowTask $task): JsonResponse
+    {
+        $user = Auth::user();
+
+        // Engineer must be the assignee on the task (or the requester, for freelancers).
+        if ($task->assigned_to !== $user->id && ! $user->hasRole('admin', 'pm')) {
+            return response()->json(['message' => 'You can only request changes on tasks assigned to you.'], 403);
+        }
+
+        // Block stacking pending requests for the same task.
+        if ($task->caseRequests()->where('status', 'pending')->exists()) {
+            return response()->json(['message' => 'There is already a pending request on this task.'], 422);
+        }
+
+        $data = $request->validate([
+            'to_case' => ['required', Rule::in(['edit', 'redesign'])],
+            'reason'  => ['required', 'string', 'min:5', 'max:2000'],
+        ]);
+
+        $req = TaskCaseRequest::create([
+            'task_id'      => $task->id,
+            'requested_by' => $user->id,
+            'from_case'    => $task->case,
+            'to_case'      => $data['to_case'],
+            'reason'       => $data['reason'],
+            'status'       => 'pending',
+        ]);
+
+        // Notify all admins and PMs.
+        $reviewers = User::query()
+            ->whereIn('role', ['admin', 'pm'])
+            ->where('id', '!=', $user->id)
+            ->get();
+        if ($reviewers->isNotEmpty()) {
+            Notification::send($reviewers, new CaseRequestCreatedNotification($req->load('task.workflow.project', 'requester')));
+        }
+
+        return response()->json($req->load('task.workflow.project', 'requester'), 201);
+    }
+
+    public function index(): JsonResponse
+    {
+        $this->authorizeReviewer();
+
+        $pending = TaskCaseRequest::query()
+            ->with(['task.workflow.project.client', 'task.tsr', 'requester'])
+            ->where('status', 'pending')
+            ->orderBy('created_at')
+            ->get();
+
+        $recent = TaskCaseRequest::query()
+            ->with(['task.workflow.project.client', 'requester', 'reviewer'])
+            ->whereIn('status', ['approved', 'rejected'])
+            ->latest('reviewed_at')
+            ->limit(20)
+            ->get();
+
+        return response()->json([
+            'pending_count' => $pending->count(),
+            'pending'       => $pending,
+            'recent'        => $recent,
+        ]);
+    }
+
+    public function approve(Request $request, TaskCaseRequest $caseRequest): JsonResponse
+    {
+        $this->authorizeReviewer();
+
+        $note = $request->validate(['note' => ['nullable', 'string', 'max:1000']])['note'] ?? null;
+
+        try {
+            $caseRequest->approve(Auth::user(), $note);
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($caseRequest->fresh()->load('task', 'requester', 'reviewer'));
+    }
+
+    /**
+     * Admin/PM can edit the review note on an already-decided request without
+     * changing the decision itself. The engineer is not re-notified.
+     */
+    public function updateNote(Request $request, TaskCaseRequest $caseRequest): JsonResponse
+    {
+        $this->authorizeReviewer();
+
+        if (! in_array($caseRequest->status, ['approved', 'rejected'], true)) {
+            return response()->json(['message' => 'Only decided requests have an editable review note.'], 422);
+        }
+
+        $data = $request->validate([
+            'note' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $caseRequest->update(['review_note' => $data['note'] ?? null]);
+
+        return response()->json($caseRequest->fresh()->load('task', 'requester', 'reviewer'));
+    }
+
+    public function reject(Request $request, TaskCaseRequest $caseRequest): JsonResponse
+    {
+        $this->authorizeReviewer();
+
+        $note = $request->validate(['note' => ['nullable', 'string', 'max:1000']])['note'] ?? null;
+
+        try {
+            $caseRequest->reject(Auth::user(), $note);
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($caseRequest->fresh()->load('task', 'requester', 'reviewer'));
+    }
+
+    private function authorizeReviewer(): void
+    {
+        if (! Auth::user()?->hasRole('admin', 'pm')) {
+            abort(403, 'Only admins and PMs can review case requests.');
+        }
+    }
+}

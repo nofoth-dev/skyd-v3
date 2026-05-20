@@ -1,0 +1,276 @@
+@import 'tailwindcss';
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+@source '../**/*.blade.php';
+@source '../**/*.js';
+
+@theme {
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+@layer base {
+    [x-cloak] { display: none !important; }
+    html, body { height: 100%; }
+
+    /* Soft mesh page background — barely there gradients drifting underneath. */
+    body {
+        background:
+            radial-gradient(ellipse 90% 60% at 0% 0%,   rgba(99,102,241,0.07) 0%, transparent 60%),
+            radial-gradient(ellipse 80% 60% at 100% 10%, rgba(236,72,153,0.05) 0%, transparent 60%),
+            radial-gradient(ellipse 90% 80% at 50% 100%, rgba(16,185,129,0.05) 0%, transparent 60%),
+            #f6f7fb;
+        background-attachment: fixed;
+    }
+
+    :where(button, a, input, select, textarea, [role="button"]):focus-visible {
+        outline: 2px solid #6366f1;
+        outline-offset: 2px;
+        border-radius: 0.5rem;
+    }
+
+    .dark-scroll::-webkit-scrollbar { width: 6px; }
+    .dark-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+
+    .glass {
+        background: rgba(255,255,255,0.65);
+        backdrop-filter: blur(12px) saturate(160%);
+        -webkit-backdrop-filter: blur(12px) saturate(160%);
+    }
+
+    /* Stronger glass — for hero overlays and modals. */
+    .glass-strong {
+        background: rgba(255,255,255,0.45);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        border: 1px solid rgba(255,255,255,0.6);
+    }
+
+    .text-gradient {
+        background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+    }
+
+    /* A second hot gradient for emphasis — sunset to ocean. */
+    .text-gradient-2 {
+        background: linear-gradient(135deg, #f97316 0%, #ec4899 40%, #6366f1 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+    }
+
+    @keyframes liftIn {
+        from { opacity: 0; transform: translateY(8px) scale(0.99); }
+        to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .lift-in    { animation: liftIn 520ms cubic-bezier(0.16,1,0.3,1) both; }
+    .lift-in-1  { animation-delay: 60ms; }
+    .lift-in-2  { animation-delay: 120ms; }
+    .lift-in-3  { animation-delay: 180ms; }
+    .lift-in-4  { animation-delay: 240ms; }
+    .lift-in-5  { animation-delay: 300ms; }
+    .lift-in-6  { animation-delay: 360ms; }
+
+    /* Static aurora (existing) */
+    .aurora {
+        background:
+            radial-gradient(60% 60% at 20% 30%, rgba(99,102,241,0.20) 0%, transparent 60%),
+            radial-gradient(60% 60% at 80% 10%, rgba(168,85,247,0.24) 0%, transparent 60%),
+            radial-gradient(60% 60% at 60% 80%, rgba(236,72,153,0.18) 0%, transparent 60%);
+    }
+
+    /* Aurora that breathes / drifts — for the dashboard hero. */
+    @keyframes auroraDrift {
+        0%   { background-position: 0% 0%, 100% 0%, 50% 100%; }
+        50%  { background-position: 20% 30%, 70% 20%, 40% 80%; }
+        100% { background-position: 0% 0%, 100% 0%, 50% 100%; }
+    }
+    .aurora-anim {
+        background:
+            radial-gradient(60% 60% at 20% 30%, rgba(99,102,241,0.28) 0%, transparent 60%),
+            radial-gradient(60% 60% at 80% 10%, rgba(168,85,247,0.32) 0%, transparent 60%),
+            radial-gradient(60% 60% at 60% 80%, rgba(236,72,153,0.22) 0%, transparent 60%);
+        background-size: 140% 140%, 140% 140%, 140% 140%;
+        animation: auroraDrift 16s ease-in-out infinite;
+    }
+
+    /* Conic mesh — premium futuristic vibe behind the hero glyph. */
+    .mesh-conic {
+        background: conic-gradient(from 45deg at 50% 50%,
+            #6366f1, #a855f7, #ec4899, #f59e0b, #10b981, #38bdf8, #6366f1);
+        filter: blur(40px) saturate(140%);
+        opacity: 0.55;
+    }
+
+    /* Subtle grain over dark hero panels so the gradient feels filmic. */
+    .grain {
+        position: absolute; inset: 0; pointer-events: none;
+        background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.06 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+        mix-blend-mode: overlay;
+        opacity: 0.55;
+    }
+
+    /* Slow shimmer that crosses an element diagonally on hover. */
+    .shine {
+        position: relative; overflow: hidden;
+    }
+    .shine::after {
+        content: '';
+        position: absolute; inset: 0;
+        background: linear-gradient(120deg, transparent 30%, rgba(255,255,255,0.55) 50%, transparent 70%);
+        transform: translateX(-120%);
+        transition: transform 900ms ease;
+        pointer-events: none;
+    }
+    .shine:hover::after { transform: translateX(120%); }
+
+    /* Gradient ring border via mask — looks like a thin glowing outline. */
+    .gradient-border {
+        position: relative;
+        background-clip: padding-box;
+    }
+    .gradient-border::before {
+        content: '';
+        position: absolute; inset: 0;
+        padding: 1px;
+        border-radius: inherit;
+        background: linear-gradient(135deg, #6366f1, #a855f7, #ec4899);
+        -webkit-mask:
+            linear-gradient(#fff 0 0) content-box,
+            linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+                mask-composite: exclude;
+        pointer-events: none;
+    }
+
+    /* Glow chip — used on KPI cards to draw the eye to a live number. */
+    .glow-emerald { box-shadow: 0 0 0 1px rgba(16,185,129,0.25), 0 8px 24px -8px rgba(16,185,129,0.45); }
+    .glow-indigo  { box-shadow: 0 0 0 1px rgba(99,102,241,0.25),  0 8px 24px -8px rgba(99,102,241,0.45); }
+    .glow-rose    { box-shadow: 0 0 0 1px rgba(244,63,94,0.25),   0 8px 24px -8px rgba(244,63,94,0.45); }
+    .glow-violet  { box-shadow: 0 0 0 1px rgba(168,85,247,0.25),  0 8px 24px -8px rgba(168,85,247,0.45); }
+
+    /* Floating orb that drifts up + down — for hero decoration. */
+    @keyframes floatY {
+        0%, 100% { transform: translateY(0); }
+        50%      { transform: translateY(-14px); }
+    }
+    .float-y { animation: floatY 8s ease-in-out infinite; }
+
+    /* Pulsating dot — used for "live" indicators. */
+    @keyframes ringPulse {
+        0%   { box-shadow: 0 0 0 0    rgba(16,185,129,0.50); }
+        70%  { box-shadow: 0 0 0 12px rgba(16,185,129,0); }
+        100% { box-shadow: 0 0 0 0    rgba(16,185,129,0); }
+    }
+    .ring-pulse { animation: ringPulse 1.8s cubic-bezier(0.66,0,0.34,1) infinite; }
+
+    /* Counter — slight slide-up to draw the eye when a value lands. */
+    @keyframes counterPop {
+        from { opacity: 0; transform: translateY(8px); }
+        to   { opacity: 1; transform: translateY(0); }
+    }
+    .counter-pop { animation: counterPop 700ms cubic-bezier(0.16,1,0.3,1) both; }
+
+    /* Mouse-following spotlight — set --x / --y on hover via JS or CSS. */
+    .spotlight {
+        position: relative;
+        overflow: hidden;
+        isolation: isolate;
+    }
+    .spotlight::before {
+        content: '';
+        position: absolute;
+        inset: -1px;
+        border-radius: inherit;
+        background: radial-gradient(
+            420px circle at var(--mx, 50%) var(--my, 50%),
+            rgba(99,102,241,0.22),
+            transparent 45%
+        );
+        opacity: 0;
+        transition: opacity 300ms ease;
+        pointer-events: none;
+        z-index: 0;
+    }
+    .spotlight:hover::before { opacity: 1; }
+    .spotlight > * { position: relative; z-index: 1; }
+
+    /* Bento card — slightly larger lift on hover, soft glow follows.
+       Use alongside `gradient-border` for the premium accent ring. */
+    .bento {
+        background: white;
+        border-radius: 1.5rem;
+        box-shadow:
+            0 1px 0 rgba(15,23,42,0.04),
+            0 6px 16px -8px rgba(15,23,42,0.10);
+        transition: transform 380ms cubic-bezier(0.16,1,0.3,1),
+                    box-shadow 380ms cubic-bezier(0.16,1,0.3,1);
+    }
+    .bento:hover {
+        transform: translateY(-2px);
+        box-shadow:
+            0 1px 0 rgba(15,23,42,0.04),
+            0 18px 38px -16px rgba(99,102,241,0.22),
+            0 6px 14px -8px rgba(15,23,42,0.10);
+    }
+
+    /* Dark bento — slate-950 with the aurora dusted in. */
+    .bento-dark {
+        background:
+            radial-gradient(120% 80% at 0% 0%, rgba(99,102,241,0.32) 0%, transparent 50%),
+            radial-gradient(110% 80% at 100% 100%, rgba(236,72,153,0.22) 0%, transparent 55%),
+            #0b1220;
+        color: white;
+        border-radius: 1.5rem;
+        box-shadow:
+            0 1px 0 rgba(255,255,255,0.08) inset,
+            0 24px 48px -28px rgba(99,102,241,0.45);
+    }
+
+    /* Animated number / sparkline morph helper — slight blur-in.  */
+    @keyframes morphIn {
+        from { opacity: 0; filter: blur(4px); transform: scale(0.98); }
+        to   { opacity: 1; filter: blur(0);    transform: scale(1); }
+    }
+    .morph-in { animation: morphIn 700ms cubic-bezier(0.22,1,0.36,1) both; }
+
+    /* Slow rotating conic — used behind dark hero corners. */
+    @keyframes spinSlow { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+    .spin-slow { animation: spinSlow 30s linear infinite; }
+
+    /* Marquee — horizontal infinite scroll used for live tickers. */
+    @keyframes marquee {
+        from { transform: translateX(0); }
+        to   { transform: translateX(-50%); }
+    }
+    .marquee {
+        display: inline-flex;
+        white-space: nowrap;
+        animation: marquee 40s linear infinite;
+        will-change: transform;
+    }
+
+    /* Dot grid — subtle decorative pattern for hero edges. */
+    .dot-grid {
+        background-image: radial-gradient(rgba(148,163,184,0.4) 1px, transparent 1px);
+        background-size: 14px 14px;
+        background-position: 0 0;
+        mask-image: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent);
+    }
+
+    /* Sweeping reflection on the active sidebar item. */
+    .nav-active::before {
+        content: '';
+        position: absolute;
+        left: 0; top: 50%;
+        transform: translateY(-50%);
+        height: 60%;
+        width: 3px;
+        background: linear-gradient(180deg, #818cf8, #c084fc);
+        border-radius: 0 4px 4px 0;
+        box-shadow: 0 0 14px 0 rgba(168,85,247,0.55);
+    }
+}

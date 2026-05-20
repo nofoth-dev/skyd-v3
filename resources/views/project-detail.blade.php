@@ -1,0 +1,1028 @@
+@php
+    /** @var \App\Models\Project $project */
+    use App\Models\Tsr;
+    use App\Models\User;
+    use App\Models\WorkflowTemplate;
+    use App\Services\FactorCalculator;
+
+    $me = auth()->user();
+    $canEditCaseDirectly = $me?->hasRole('admin', 'pm');
+    $canManageWorkflowStatus = $me?->hasRole('admin', 'pm');
+
+    $project->load(
+        'client',
+        'workflow.tasks.tsr',
+        'workflow.tasks.assignee',
+        'workflow.tasks.caseRequests',
+        'workflow.tasks.prerequisites:id,name',
+        'workflow.tasks.subtasks.tsr:id,name,kind,method',
+        'workflow.tasks.subtasks.assignee:id,name',
+        'workflow.template',
+    );
+    $workflow = $project->workflow;
+
+    // LOD × area, applied once per project — JS multiplies it by each task's K
+    // and employee factor to derive the live Actual h. Sidesteps a per-row
+    // PHP→JS recompute on every save.
+    $factor = app(FactorCalculator::class);
+    $lodAreaFactor = $factor->lodFactor($project->lod ?? config('factors.lod.baseline'))
+                   * $factor->areaFactor($project->area ?? config('factors.area.baseline'));
+
+    $tsrs      = Tsr::with('eligibleUsers:id')->orderBy('kind')->orderBy('name')->get(['id', 'name', 'kind', 'method', 'expect_hours']);
+    $employees = User::orderBy('name')->get(['id', 'name', 'role']);
+    $templates = WorkflowTemplate::where('is_active', true)->withCount('tasks')->orderBy('name')->get();
+
+    // Map of tsr_id (string) → array of eligible user_ids (strings).
+    // Empty array means "open to all" — the frontend treats that as no filter.
+    $tsrEligibility = $tsrs->mapWithKeys(fn ($t) => [
+        (string) $t->id => $t->eligibleUsers->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+    ]);
+
+    // IDs cast to strings so they match HTML option values that x-model
+    // compares against strictly. Integer 3 !== string "3" would otherwise
+    // leave the <select> showing the placeholder on first paint.
+    $taskRows = ($workflow?->tasks ?? collect())
+        ->sortBy([['order','asc'], ['id','asc']])
+        ->values()
+        ->map(function ($t) {
+            $pending = $t->caseRequests->firstWhere('status', 'pending');
+            return [
+                'id'                     => $t->id,
+                'order'                  => $t->order,
+                'name'                   => $t->name,
+                'tsr_id'                 => $t->tsr_id !== null ? (string) $t->tsr_id : '',
+                'method'                 => $t->tsr?->method,
+                'tsr_hours'              => $t->tsr?->expect_hours,
+                'case'                   => $t->case ?? 'Normal',
+                'pending_to_case'        => $pending?->to_case,
+                'pending_reason'         => $pending?->reason,
+                'status'                 => $t->status,
+                'employee_status'        => $t->employee_status,
+                'assigned_to'            => $t->assigned_to !== null ? (string) $t->assigned_to : '',
+                'assignee_name'          => $t->assignee?->name,
+                'assigned_date'          => optional($t->assigned_date)->format('Y-m-d'),
+                'expected_hours'         => $t->expected_hours,
+                'employee_hours_factor'  => (float) ($t->employee_hours_factor ?? 1),
+                'client_expected_finish' => optional($t->client_expected_finish)->format('Y-m-d H:i'),
+                'actual_expected_finish' => optional($t->actual_expected_finish)->format('Y-m-d H:i'),
+                'delay_working_days'     => $t->delay_working_days,
+                'prerequisites'          => $t->prerequisites->map(fn ($p) => ['id' => $p->id, 'name' => $p->name])->values()->all(),
+                'subtasks'               => $t->subtasks->map(fn ($s) => [
+                    'id'              => $s->id,
+                    'name'            => $s->name,
+                    'order'           => $s->order,
+                    'status'          => $s->status,
+                    'employee_status' => $s->employee_status,
+                    'assigned_to'     => $s->assigned_to !== null ? (string) $s->assigned_to : '',
+                    'assignee_name'   => $s->assignee?->name,
+                    'tsr_id'          => $s->tsr_id !== null ? (string) $s->tsr_id : '',
+                    'tsr_name'        => $s->tsr?->name,
+                    'expected_hours'  => $s->expected_hours,
+                ])->values()->all(),
+            ];
+        });
+
+    // Stringify user IDs too so option :value="u.id" produces a string
+    // that matches row.assigned_to.
+    $employees = $employees->map(fn ($u) => [
+        'id'   => (string) $u->id,
+        'name' => $u->name,
+        'role' => $u->role,
+    ]);
+
+    $tsrs = $tsrs->map(fn ($t) => [
+        'id'                 => (string) $t->id,
+        'name'               => $t->name,
+        'method'             => $t->method,
+        'kind'               => $t->kind,
+        'expect_hours'       => $t->expect_hours,
+        'eligible_user_ids'  => $t->eligibleUsers->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+    ]);
+@endphp
+
+<x-layout heading="{{ $project->name }}" subheading="{{ $project->client?->name ?? 'No client' }} · LOD {{ $project->lod }} · Area {{ $project->area }}">
+
+    <div class="mb-4 flex items-center gap-3 text-xs"
+         x-data="{
+             priority: @js($project->priority ?? 'standard'),
+             saving: false,
+             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+             async save() {
+                 this.saving = true;
+                 try {
+                     const res = await fetch('/projects/{{ $project->id }}', {
+                         method: 'PATCH',
+                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                         body: JSON.stringify({ priority: this.priority }),
+                     });
+                     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                     // Priority changes recompute client hours; LOD/area only shift the actual Q chain. Either way the server has new numbers — reload to pick them up.
+                     location.reload();
+                 } catch (e) { alert(e.message); this.saving = false; }
+             }
+         }">
+        <a href="{{ route('projects.page') }}" class="text-slate-500 hover:text-slate-700">← All projects</a>
+        <span class="text-slate-300">/</span>
+        <span class="px-2 py-0.5 rounded-full uppercase tracking-wide
+            @class([
+                'bg-sky-100 text-sky-700'         => $project->status === 'in_progress',
+                'bg-rose-100 text-rose-700'      => $project->status === 'issues',
+                'bg-emerald-100 text-emerald-700' => $project->status === 'done',
+                'bg-amber-100 text-amber-700'    => $project->status === 'hold',
+                'bg-slate-200 text-slate-700'    => $project->status === 'declined',
+            ])">
+            {{ str_replace('_',' ', $project->status) }}
+        </span>
+
+        {{-- Priority compresses client-expected hours: standard 100% / priority 80% / critical 65%. --}}
+        <span class="text-slate-300">/</span>
+        <label class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-slate-500">
+            Priority
+            @if($canManageWorkflowStatus)
+                <select x-model="priority" @change="save()" :disabled="saving"
+                        :class="{
+                            'bg-slate-100 text-slate-700 ring-slate-200':  priority === 'standard',
+                            'bg-amber-100 text-amber-700 ring-amber-200':  priority === 'priority',
+                            'bg-rose-100  text-rose-700  ring-rose-200':   priority === 'critical',
+                        }"
+                        class="text-[11px] font-medium pl-2 pr-1 py-0.5 rounded-full ring-1 cursor-pointer hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition disabled:opacity-50">
+                    <option value="standard">standard · 100%</option>
+                    <option value="priority">priority · 80%</option>
+                    <option value="critical">critical · 65%</option>
+                </select>
+            @else
+                <span class="text-[11px] font-medium px-2 py-0.5 rounded-full ring-1"
+                      :class="{
+                          'bg-slate-100 text-slate-700 ring-slate-200':  priority === 'standard',
+                          'bg-amber-100 text-amber-700 ring-amber-200':  priority === 'priority',
+                          'bg-rose-100  text-rose-700  ring-rose-200':   priority === 'critical',
+                      }"
+                      x-text="priority"></span>
+            @endif
+        </label>
+    </div>
+
+    @if(! $workflow)
+        {{-- Apply a workflow template --}}
+        <div x-data="{ blank: false, name: '{{ $project->name }} — Main Workflow', error: '',
+                       async applyTpl(id) {
+                           try {
+                               const res = await fetch(`/projects/{{ $project->id }}/apply-template`, {
+                                   method: 'POST',
+                                   headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content },
+                                   body: JSON.stringify({ template_id: id }),
+                               });
+                               if (!res.ok) throw new Error((await res.json()).message || 'failed');
+                               location.reload();
+                           } catch (e) { this.error = e.message; }
+                       },
+                       async createBlank() {
+                           try {
+                               const res = await fetch('/workflows', {
+                                   method: 'POST',
+                                   headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content },
+                                   body: JSON.stringify({ project_id: {{ $project->id }}, name: this.name }),
+                               });
+                               if (!res.ok) throw new Error((await res.json()).message || 'failed');
+                               location.reload();
+                           } catch (e) { this.error = e.message; }
+                       } }"
+             class="space-y-4">
+
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+                <h2 class="text-base font-semibold mb-1">Apply a workflow template</h2>
+                <p class="text-sm text-slate-500 mb-4">Pick a workflow and the project's tasks will be cloned from the template.</p>
+
+                @if($templates->isEmpty())
+                    <div class="text-sm text-slate-400 italic">No active templates. Visit <a class="text-sky-600 hover:underline" href="{{ route('templates.page') }}">Workflow Templates</a> to create one.</div>
+                @else
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        @foreach($templates as $t)
+                            <button @click="applyTpl({{ $t->id }})"
+                                    class="text-left p-4 rounded-xl border border-slate-200 hover:border-sky-300 hover:bg-sky-50/40 transition group">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="font-semibold">{{ $t->name }}</span>
+                                </div>
+                                <p class="text-xs text-slate-500 leading-snug">{{ $t->description ?? '—' }}</p>
+                                <div class="text-[10px] uppercase tracking-wide text-slate-400 mt-3">
+                                    {{ $t->tasks_count }} tasks
+                                </div>
+                                <div class="text-xs text-sky-600 mt-2 group-hover:underline">Apply this template →</div>
+                            </button>
+                        @endforeach
+                    </div>
+                @endif
+
+                <div x-show="error" x-text="error" class="mt-3 text-xs text-rose-600"></div>
+            </div>
+
+            {{-- Blank fallback --}}
+            <div class="text-center text-xs text-slate-500">
+                <button @click="blank = !blank" class="hover:text-slate-700 underline">
+                    or create a blank workflow
+                </button>
+            </div>
+
+            <div x-show="blank" x-cloak x-transition class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 max-w-md mx-auto">
+                <div class="space-y-3">
+                    <div>
+                        <label class="text-xs text-slate-600">Workflow name</label>
+                        <input x-model="name" class="mt-1 w-full text-sm border-slate-300 rounded-lg px-3 py-2">
+                    </div>
+                    <p class="text-[11px] text-slate-400">
+                        Task order is set per task via prerequisites — there's no workflow-wide mode anymore.
+                    </p>
+                    <div class="flex gap-2 justify-end">
+                        <button @click="blank = false" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+                        <button @click="createBlank()" class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 rounded-lg px-3 py-1.5">
+                            Create blank workflow
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    @else
+        {{-- Workflow toolbar --}}
+        <div class="flex items-center justify-between mb-3"
+             x-data="workflowPanel({{ Js::from($taskRows) }}, {{ Js::from($tsrs) }}, {{ Js::from($employees) }}, {{ Js::from($tsrEligibility) }}, {{ $workflow->id }}, {{ $lodAreaFactor }})">
+            <div class="text-sm">
+                <span class="font-semibold">{{ $workflow->name }}</span>
+                <span class="ml-2 px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide
+                    @class([
+                        'bg-emerald-100 text-emerald-700' => $workflow->status === 'completed',
+                        'bg-amber-100 text-amber-700'    => $workflow->status === 'in_progress',
+                        'bg-slate-100 text-slate-600'    => $workflow->status === 'pending',
+                    ])">{{ str_replace('_',' ', $workflow->status) }}</span>
+                @if($workflow->template)
+                    <span class="ml-2 px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-indigo-100 text-indigo-700">{{ $workflow->template->name }} template</span>
+                @endif
+                <span class="ml-2 text-xs text-slate-500">· prerequisite DAG</span>
+            </div>
+            <div class="flex items-center gap-2">
+                @if($workflow->status === 'pending')
+                    <button onclick="(async () => { await fetch('/workflows/{{ $workflow->id }}/start', { method: 'POST', headers: { 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }}); location.reload(); })()"
+                            class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 rounded-lg px-3 py-1.5">
+                        ▶ Start workflow
+                    </button>
+                @endif
+                <a href="{{ route('templates.page') }}"
+                   class="text-[11px] text-slate-500 hover:text-slate-700 inline-flex items-center gap-1"
+                   title="The task list is owned by the workflow template — open Templates to add or remove tasks.">
+                    <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                    Structure managed in template
+                </a>
+            </div>
+
+            {{-- The "add task to workflow" overlay is gone on purpose — the
+                 project page mirrors the workflow but never structures it.
+                 Tasks are added/removed only via the template. --}}
+        </div>
+
+        {{-- Tasks grid (separate Alpine instance to avoid nesting issues) --}}
+        <div x-data="workflowPanel({{ Js::from($taskRows) }}, {{ Js::from($tsrs) }}, {{ Js::from($employees) }}, {{ Js::from($tsrEligibility) }}, {{ $workflow->id }}, {{ $lodAreaFactor }})">
+
+            {{-- Case-request modal (engineers) --}}
+            <div x-show="reqOpen" x-cloak x-transition.opacity
+                 class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+                <div @click.outside="closeRequest()"
+                     x-transition:enter="transition ease-out duration-200"
+                     x-transition:enter-start="opacity-0 scale-95"
+                     x-transition:enter-end="opacity-100 scale-100"
+                     class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+                    <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                        <div>
+                            <h3 class="text-base font-semibold">Request scope change</h3>
+                            <p class="text-xs text-slate-500" x-text="reqTask?.name"></p>
+                        </div>
+                        <button @click="closeRequest()" class="text-slate-400 hover:text-slate-700 p-1">
+                            <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                        </button>
+                    </div>
+                    <div class="p-5 space-y-4">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1.5">Requested case <span class="text-rose-500">*</span></label>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button @click.prevent="reqDraft.to_case = 'edit'" type="button"
+                                        class="p-3 rounded-xl border-2 text-left transition"
+                                        :class="reqDraft.to_case === 'edit' ? 'border-amber-400 bg-amber-50' : 'border-slate-200 hover:border-slate-300'">
+                                    <div class="font-medium text-sm">edit</div>
+                                    <div class="text-[10px] text-slate-500 mt-0.5">Minor edits · ~27% of base hours</div>
+                                </button>
+                                <button @click.prevent="reqDraft.to_case = 'redesign'" type="button"
+                                        class="p-3 rounded-xl border-2 text-left transition"
+                                        :class="reqDraft.to_case === 'redesign' ? 'border-rose-400 bg-rose-50' : 'border-slate-200 hover:border-slate-300'">
+                                    <div class="font-medium text-sm">redesign</div>
+                                    <div class="text-[10px] text-slate-500 mt-0.5">Significant rework · ~79% of base hours</div>
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1.5">Reason <span class="text-rose-500">*</span></label>
+                            <textarea x-model="reqDraft.reason" rows="4"
+                                      placeholder="Explain why this task's scope changed (visible to admin/PM)…"
+                                      class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"></textarea>
+                        </div>
+                        <div x-show="reqError" x-text="reqError" class="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></div>
+                    </div>
+                    <div class="px-5 py-4 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2">
+                        <button @click="closeRequest()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-2">Cancel</button>
+                        <button @click="submitRequest()"
+                                :disabled="!reqDraft.to_case || !reqDraft.reason || reqDraft.reason.length < 5 || reqBusy"
+                                class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 disabled:opacity-50 hover:scale-[1.02] disabled:hover:scale-100 rounded-xl px-4 py-2 shadow-md transition">
+                            <span x-show="!reqBusy">Send request</span>
+                            <span x-show="reqBusy" x-cloak>Sending…</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {{-- View tabs: Diagram / Tasks --}}
+            <div class="flex items-center gap-1 mb-3 border-b border-slate-200">
+                <button @click="view = 'diagram'"
+                        :class="view === 'diagram' ? 'border-indigo-500 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
+                        class="text-sm font-medium px-3 py-2 border-b-2 transition">
+                    <span class="inline-flex items-center gap-1.5">
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6M14 6h6M4 12h6M14 12h6M4 18h6M14 18h6"/></svg>
+                        Diagram
+                    </span>
+                </button>
+                <button @click="view = 'list'"
+                        :class="view === 'list' ? 'border-indigo-500 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
+                        class="text-sm font-medium px-3 py-2 border-b-2 transition">
+                    <span class="inline-flex items-center gap-1.5">
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                        Main tasks
+                        <span class="text-[10px] tabular-nums text-slate-400" x-text="`(${topLevel().length})`"></span>
+                    </span>
+                </button>
+                <button @click="view = 'subs'"
+                        :class="view === 'subs' ? 'border-indigo-500 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'"
+                        class="text-sm font-medium px-3 py-2 border-b-2 transition">
+                    <span class="inline-flex items-center gap-1.5">
+                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7M3 12h13"/></svg>
+                        Subtasks
+                        <span class="text-[10px] tabular-nums text-slate-400" x-text="`(${allSubtasks().length})`"></span>
+                    </span>
+                </button>
+                <div class="flex-1"></div>
+                <span class="text-[11px] text-slate-400 pr-2" title="Workflow gating is prerequisite-driven. The dependency edges per task decide what opens when.">Gating: <strong class="text-slate-600">prerequisite DAG</strong></span>
+            </div>
+
+            {{-- ============ Diagram view (top-down tree) ============ --}}
+            <div x-show="view === 'diagram'" class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mb-3">
+                <template x-if="topLevel().length === 0">
+                    <div class="text-center py-12 text-sm text-slate-400">
+                        No tasks yet — switch to <strong>Main tasks</strong> and add one.
+                    </div>
+                </template>
+                <template x-if="topLevel().length > 0">
+                    <div class="flex flex-col items-center pb-2">
+
+                        {{-- Start node --}}
+                        <div class="flex flex-col items-center">
+                            <div class="h-11 w-11 rounded-full bg-gradient-to-br from-emerald-400 to-teal-500 text-white flex items-center justify-center shadow-lg shadow-emerald-200/40">
+                                <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20"><path d="M4.5 4.5l11 5.5-11 5.5V4.5z"/></svg>
+                            </div>
+                            <span class="text-[10px] uppercase tracking-widest text-slate-400 mt-1.5">Start</span>
+                        </div>
+
+                        <div class="h-6 w-px bg-slate-300"></div>
+
+                        {{-- Phases stacked vertically, with subtasks branched off to the side. --}}
+                        <div class="flex flex-col items-center w-full max-w-3xl">
+                            <template x-for="(phase, i) in topLevel()" :key="phase.id">
+                                <div class="flex flex-col items-center w-full">
+                                    <div :class="`lift-in lift-in-${(i % 5) + 1}`" class="w-full">
+                                        <div class="relative bg-white rounded-2xl border-2 shadow-sm px-4 py-3 mx-auto w-72 transition hover:shadow-lg hover:-translate-y-0.5"
+                                             :class="phaseRing(phase)">
+                                            <div class="absolute -top-3 -left-3 h-8 w-8 rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white flex items-center justify-center text-[12px] font-semibold shadow-md ring-2 ring-white">
+                                                <span x-text="i + 1"></span>
+                                            </div>
+                                            <div class="flex items-center gap-1.5 mb-1">
+                                                <span class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
+                                                      :class="statusChip(phase.status)" x-text="phase.status"></span>
+                                                <span x-show="phase.method"
+                                                      class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600"
+                                                      x-text="phase.method"></span>
+                                                <span x-show="phase.expected_hours" class="ml-auto text-[10px] tabular-nums text-slate-500">
+                                                    <span x-text="phase.expected_hours"></span>h
+                                                </span>
+                                            </div>
+                                            <div class="text-sm font-semibold leading-tight" x-text="phase.name"></div>
+                                            <div class="text-[10px] text-slate-500 mt-0.5 truncate" x-text="phase.assignee_name ?? '—'"></div>
+                                            <template x-if="phase.prerequisites && phase.prerequisites.length > 0">
+                                                <div class="mt-1 flex items-center gap-1 text-[9px]">
+                                                    <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700"
+                                                          :title="`Opens only after: ${phase.prerequisites.map(p => p.name).join(', ')}`">
+                                                        ↳ after <span x-text="phase.prerequisites.map(p => p.name).join(', ')"></span>
+                                                    </span>
+                                                </div>
+                                            </template>
+                                            @if($canManageWorkflowStatus)
+                                                <div class="mt-2 flex items-center gap-1 pt-2 border-t border-slate-100">
+                                                    <button x-show="phase.status === 'open'" @click="startTask(phase)"
+                                                            class="text-[10px] px-2 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100">Start</button>
+                                                    {{-- Phase can only be marked done when EVERY subtask is done. --}}
+                                                    <button x-show="phase.status !== 'done' && phase.status !== 'locked'"
+                                                            :disabled="pendingSubsOf(phase) > 0"
+                                                            @click="completeTask(phase)"
+                                                            class="text-[10px] px-2 py-0.5 rounded transition"
+                                                            :class="pendingSubsOf(phase) > 0
+                                                                ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                                                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
+                                                            :title="pendingSubsOf(phase) > 0
+                                                                ? `${pendingSubsOf(phase)} subtask(s) still open — finish them first.`
+                                                                : 'Mark phase done'">
+                                                        <span x-show="pendingSubsOf(phase) === 0">Mark phase done</span>
+                                                        <span x-show="pendingSubsOf(phase) > 0">
+                                                            <span x-text="pendingSubsOf(phase)"></span> subtask(s) left
+                                                        </span>
+                                                    </button>
+                                                </div>
+                                            @endif
+                                        </div>
+                                    </div>
+
+                                    {{-- Subtasks branch off horizontally from the phase card. --}}
+                                    <template x-if="subtasksOf(phase).length > 0">
+                                        <div class="relative w-full max-w-3xl mt-2 mb-1 self-center">
+                                            {{-- Vertical trunk down the left side of the subtask list --}}
+                                            <div class="ml-[calc(50%-9rem)] pl-6 relative">
+                                                <div class="absolute left-0 top-0 bottom-2 w-px bg-slate-300" aria-hidden="true"></div>
+
+                                                <div class="text-[9px] uppercase tracking-widest text-slate-400 mb-1.5">
+                                                    Subtasks (<span x-text="subtasksOf(phase).length"></span>) ·
+                                                    share <strong x-text="phase.expected_hours ? Math.round((phase.expected_hours / subtasksOf(phase).length) * 100) / 100 : '—'"></strong>h each
+                                                </div>
+
+                                                <div class="space-y-1.5">
+                                                    <template x-for="sub in subtasksOf(phase)" :key="sub.id">
+                                                        <div class="relative pl-5">
+                                                            {{-- Horizontal branch tick into each subtask --}}
+                                                            <div class="absolute left-0 top-3 w-5 h-px bg-slate-300" aria-hidden="true"></div>
+                                                            <div class="bg-white rounded-lg border-2 px-2.5 py-1.5 text-[12px] shadow-sm"
+                                                                 :class="phaseRing(sub)">
+                                                                <div class="flex items-center justify-between gap-1.5">
+                                                                    <span class="font-semibold truncate" x-text="sub.name"></span>
+                                                                    <span class="shrink-0 text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
+                                                                          :class="statusChip(sub.status)" x-text="sub.status"></span>
+                                                                </div>
+                                                                <div class="flex items-center justify-between text-[10px] text-slate-500 mt-0.5">
+                                                                    <span x-text="sub.assignee_name ?? 'unassigned'"></span>
+                                                                    <span x-show="sub.expected_hours != null" class="tabular-nums text-slate-400"
+                                                                          :title="`Auto-sliced from phase: ${phase.expected_hours}h / ${subtasksOf(phase).length}`">
+                                                                        <span x-text="sub.expected_hours"></span>h · auto
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </template>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    {{-- Vertical connector to next phase --}}
+                                    <template x-if="i < topLevel().length - 1">
+                                        <div class="flex flex-col items-center" aria-hidden="true">
+                                            <div class="h-6 w-px bg-slate-300"></div>
+                                            <svg class="h-3 w-3 text-slate-400 -mt-1" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
+                                            </svg>
+                                            <div class="h-2 w-px"></div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+
+                        <div class="h-6 w-px bg-slate-300"></div>
+
+                        {{-- Done node --}}
+                        <div class="flex flex-col items-center">
+                            <div class="h-11 w-11 rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white flex items-center justify-center shadow-lg shadow-violet-300/40">
+                                <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                            </div>
+                            <span class="text-[10px] uppercase tracking-widest text-slate-400 mt-1.5">Done</span>
+                        </div>
+
+                        <div class="mt-4 text-[11px] text-slate-400 text-center max-w-md">
+                            Phases gate on prerequisites · subtasks come from the TSR catalog and split the phase's hours equally.
+                        </div>
+                    </div>
+                </template>
+            </div>
+
+            {{-- Subtasks are no longer added manually — they materialize from
+                 the TSR catalog when a main task is added to the workflow. --}}
+
+            <div x-show="view === 'list'" class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <table class="w-full text-sm">
+                    <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                        <tr>
+                            <th class="px-3 py-2 text-left w-12">#</th>
+                            <th class="px-3 py-2 text-left">Task</th>
+                            <th class="px-3 py-2 text-left">Method</th>
+                            <th class="px-3 py-2 text-left">Case</th>
+                            <th class="px-3 py-2 text-left" title="Workflow status — admin/PM only">Workflow</th>
+                            <th class="px-3 py-2 text-left" title="Assignee's personal progress (informational; doesn't advance the workflow)">My status</th>
+                            <th class="px-3 py-2 text-left">Assignee</th>
+                            <th class="px-3 py-2 text-left">Assigned</th>
+                            <th class="px-3 py-2 text-right" title="Client-promised hours (K) = TSR base × case × priority. Editable.">Client h</th>
+                            <th class="px-3 py-2 text-right" title="Actual hours = Client h × LOD × area × employee factor. Read-only.">Actual h</th>
+                            <th class="px-3 py-2 text-left">Client expec.</th>
+                            <th class="px-3 py-2 text-left">Expected</th>
+                            <th class="px-3 py-2 text-right">Delay</th>
+                            <th class="px-3 py-2 w-32"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template x-for="row in topLevel()" :key="row.id">
+                            <tr class="border-t border-slate-100"
+                                :class="row._saving && 'opacity-60'">
+                                <td class="px-3 py-1.5 text-slate-400 tabular-nums" x-text="row.order"></td>
+                                <td class="px-3 py-1.5 font-medium">
+                                    <div class="flex items-center gap-1.5">
+                                        <span x-text="row.name"></span>
+                                        <template x-if="subtasksOf(row).length > 0">
+                                            <a @click.prevent="view = 'subs'; jumpToParent = row.id" href="#"
+                                               class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-700 hover:bg-violet-100"
+                                               :title="`${subtasksOf(row).length} subtask(s) — open Subtasks tab`">
+                                                phase · <span x-text="subtasksOf(row).length"></span>
+                                            </a>
+                                        </template>
+                                    </div>
+                                </td>
+                                <td class="px-3 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
+                                <td class="px-3 py-1.5">
+                                    @if($canEditCaseDirectly)
+                                        <div class="flex items-center gap-1.5">
+                                            <div class="relative inline-block">
+                                                <select x-model="row.case" @change="save(row, 'case')"
+                                                        x-init="$nextTick(() => { $el.value = row.case })"
+                                                        :class="{
+                                                            'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
+                                                            'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
+                                                            'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
+                                                        }"
+                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                                    <option>Normal</option><option>edit</option><option>redesign</option>
+                                                </select>
+                                                <svg class="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 pointer-events-none"
+                                                     :class="{
+                                                         'text-slate-500': row.case === 'Normal',
+                                                         'text-amber-600': row.case === 'edit',
+                                                         'text-rose-600':  row.case === 'redesign',
+                                                     }"
+                                                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                                                </svg>
+                                            </div>
+                                            {{-- Pending engineer request, with reason on hover. Decisioned on /approvals. --}}
+                                            <template x-if="row.pending_to_case">
+                                                <a href="{{ route('approvals.page') }}"
+                                                   :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
+                                                   class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
+                                                    pending: <span x-text="row.pending_to_case"></span>
+                                                </a>
+                                            </template>
+                                        </div>
+                                    @else
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="text-xs" x-text="row.case"></span>
+                                            <template x-if="row.pending_to_case">
+                                                <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">
+                                                    pending: <span x-text="row.pending_to_case"></span>
+                                                </span>
+                                            </template>
+                                            <template x-if="!row.pending_to_case">
+                                                <button @click="openRequest(row)" class="text-[10px] text-indigo-600 hover:underline">request</button>
+                                            </template>
+                                        </div>
+                                    @endif
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="row.status"></span>
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    @if($canManageWorkflowStatus)
+                                        <select x-model="row.employee_status" @change="save(row, 'employee_status')"
+                                                x-init="$nextTick(() => { $el.value = row.employee_status })"
+                                                :class="{
+                                                    'bg-slate-100 text-slate-700 ring-slate-200': row.employee_status === 'to_do',
+                                                    'bg-amber-100 text-amber-700 ring-amber-200': row.employee_status === 'in_progress',
+                                                    'bg-emerald-100 text-emerald-700 ring-emerald-200': row.employee_status === 'done',
+                                                }"
+                                                class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                            <option value="to_do">To do</option>
+                                            <option value="in_progress">In progress</option>
+                                            <option value="done">Done</option>
+                                        </select>
+                                    @else
+                                        {{-- x-show (CSS toggle) not x-if (DOM teardown) so the
+                                             @change handler is guaranteed to fire when an
+                                             engineer flips their own row to "Done". --}}
+                                        <select x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status !== 'done'"
+                                                x-model="row.employee_status" @change="save(row, 'employee_status')"
+                                                x-init="$nextTick(() => { $el.value = row.employee_status })"
+                                                :class="{
+                                                    'bg-slate-100 text-slate-700 ring-slate-200': row.employee_status === 'to_do',
+                                                    'bg-amber-100 text-amber-700 ring-amber-200': row.employee_status === 'in_progress',
+                                                }"
+                                                class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                            <option value="to_do">To do</option>
+                                            <option value="in_progress">In progress</option>
+                                            <option value="done">Done</option>
+                                        </select>
+                                        <span x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status === 'done'"
+                                              class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200"
+                                              title="You marked this done. Request an edit/redesign to reopen.">
+                                            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                            Done · locked
+                                        </span>
+                                        <span x-show="String(row.assigned_to) !== String({{ (int) $me?->id }})"
+                                              class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-50 text-slate-500" x-text="row.employee_status"></span>
+                                    @endif
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    @if($canManageWorkflowStatus)
+                                        <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                x-model="row.assigned_to"
+                                                x-init="$nextTick(() => { $el.value = row.assigned_to })"
+                                                @change="save(row, 'assigned_to')">
+                                            <option value="">— Unassigned —</option>
+                                            <template x-for="u in eligibleFor(row.tsr_id, row.assigned_to)" :key="u.id">
+                                                <option :value="u.id" x-text="u.name"></option>
+                                            </template>
+                                        </select>
+                                    @else
+                                        <span class="text-slate-700" x-text="row.assignee_name ?? '—'"></span>
+                                    @endif
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.assigned_date" @change="save(row, 'assigned_date')">
+                                </td>
+                                <td class="px-3 py-1.5 text-right">
+                                    <input type="number" step="0.25" min="0"
+                                           class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.expected_hours" @change="save(row, 'expected_hours')">
+                                </td>
+                                <td class="px-3 py-1.5 text-right tabular-nums text-slate-500"
+                                    :title="`K (${row.expected_hours ?? '—'}h) × LOD·area (${lodAreaFactor.toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
+                                    <template x-if="actualHours(row) !== null">
+                                        <span><span x-text="actualHours(row)"></span>h</span>
+                                    </template>
+                                    <span x-show="actualHours(row) === null" class="text-slate-400">—</span>
+                                </td>
+                                <td class="px-3 py-1.5 text-slate-500 tabular-nums" x-text="row.client_expected_finish ?? '—'"></td>
+                                <td class="px-3 py-1.5 tabular-nums" x-text="row.actual_expected_finish ?? '—'"></td>
+                                <td class="px-3 py-1.5 text-right tabular-nums">
+                                    <template x-if="row.delay_working_days !== null">
+                                        <span class="px-2 py-0.5 rounded-full"
+                                              :class="row.delay_working_days > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'">
+                                            <span x-text="(row.delay_working_days > 0 ? '+' : '') + row.delay_working_days + 'd'"></span>
+                                        </span>
+                                    </template>
+                                    <span x-show="row.delay_working_days === null" class="text-slate-400">—</span>
+                                </td>
+                                <td class="px-3 py-1.5 text-right">
+                                    @if($canManageWorkflowStatus)
+                                        <button x-show="row.status === 'open'" @click="startTask(row)"
+                                                class="text-xs px-2 py-0.5 text-sky-600 hover:underline">Start</button>
+                                        <button x-show="row.status !== 'done'" @click="completeTask(row)"
+                                                class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Done</button>
+                                    @endif
+                                </td>
+                            </tr>
+                        </template>
+                        <tr x-show="rows.length === 0">
+                            <td colspan="12" class="py-12 text-center text-slate-400">
+                                No tasks yet — add them on the
+                                <a href="{{ route('templates.page') }}" class="text-indigo-600 hover:underline">workflow template</a>.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            {{-- ============ Subtasks tab (dedicated table) ============ --}}
+            <div x-show="view === 'subs'" class="space-y-4">
+                <template x-if="allSubtasks().length === 0">
+                    <div class="bg-white rounded-xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400">
+                        No subtasks on this workflow. Subtasks come from the <a href="{{ route('tsr.page') }}" class="text-indigo-600 hover:underline">TSR catalog</a> automatically — register subtask TSRs under a main TSR and they'll appear here when that task is used.
+                    </div>
+                </template>
+
+                {{-- One small table per parent main task — so the root task
+                     is the heading and its subtasks live in their own table. --}}
+                <template x-for="phase in topLevel().filter(t => subtasksOf(t).length > 0)" :key="phase.id">
+                    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+                         :class="jumpToParent === phase.id ? 'ring-2 ring-indigo-300' : ''">
+                        <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center gap-3">
+                            <span class="text-[10px] uppercase tracking-widest text-slate-400">Main task</span>
+                            <span class="font-semibold" x-text="phase.name"></span>
+                            <span class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600" x-text="phase.status"></span>
+                            <span x-show="phase.expected_hours" class="text-[11px] text-slate-500 tabular-nums">
+                                <span x-text="phase.expected_hours"></span>h total · share
+                                <strong x-text="(phase.expected_hours / subtasksOf(phase).length).toFixed(2)"></strong>h each
+                            </span>
+                            <span class="ml-auto text-[10px] uppercase tracking-widest text-slate-400" title="Subtasks are defined in the TSR catalog. Register subtask TSRs under a main TSR to add more.">from TSR catalog</span>
+                        </div>
+                        <table class="w-full text-sm">
+                            <thead class="bg-white text-xs uppercase tracking-wide text-slate-500">
+                                <tr>
+                                    <th class="px-3 py-2 text-left w-12">#</th>
+                                    <th class="px-3 py-2 text-left">Subtask</th>
+                                    <th class="px-3 py-2 text-left">Workflow</th>
+                                    <th class="px-3 py-2 text-left">My status</th>
+                                    <th class="px-3 py-2 text-left">Assignee</th>
+                                    <th class="px-3 py-2 text-left">Assigned</th>
+                                    <th class="px-3 py-2 text-right">Hours</th>
+                                    <th class="px-3 py-2 w-24"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <template x-for="sub in subtasksOf(phase)" :key="sub.id">
+                                    <tr class="border-t border-slate-100">
+                                        <td class="px-3 py-1.5 text-slate-400 tabular-nums" x-text="sub.order"></td>
+                                        <td class="px-3 py-1.5 font-medium" x-text="sub.name"></td>
+                                        <td class="px-3 py-1.5">
+                                            <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="sub.status"></span>
+                                        </td>
+                                        <td class="px-3 py-1.5">
+                                            @if($canManageWorkflowStatus)
+                                                <select x-model="sub.employee_status" @change="saveSub(sub, 'employee_status')"
+                                                        x-init="$nextTick(() => { $el.value = sub.employee_status })"
+                                                        :class="{
+                                                            'bg-slate-100 text-slate-700 ring-slate-200': sub.employee_status === 'to_do',
+                                                            'bg-amber-100 text-amber-700 ring-amber-200': sub.employee_status === 'in_progress',
+                                                            'bg-emerald-100 text-emerald-700 ring-emerald-200': sub.employee_status === 'done',
+                                                        }"
+                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                                    <option value="to_do">To do</option>
+                                                    <option value="in_progress">In progress</option>
+                                                    <option value="done">Done</option>
+                                                </select>
+                                            @else
+                                                {{-- x-show so the @change listener stays bound when
+                                                     the engineer flips to "Done" (x-if would tear
+                                                     down the select before @change can fire). --}}
+                                                <select x-show="String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.employee_status !== 'done'"
+                                                        x-model="sub.employee_status" @change="saveSub(sub, 'employee_status')"
+                                                        x-init="$nextTick(() => { $el.value = sub.employee_status })"
+                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                                    <option value="to_do">To do</option>
+                                                    <option value="in_progress">In progress</option>
+                                                    <option value="done">Done</option>
+                                                </select>
+                                                <span x-show="!(String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.employee_status !== 'done')"
+                                                      class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-50 text-slate-500" x-text="sub.employee_status"></span>
+                                            @endif
+                                        </td>
+                                        <td class="px-3 py-1.5">
+                                            @if($canManageWorkflowStatus)
+                                                {{-- Only engineers eligible on the subtask's TSR show
+                                                     here. If the saved assignee isn't eligible (e.g.
+                                                     TSR eligibility was tightened later), they're
+                                                     still shown with a "(not eligible)" marker. --}}
+                                                <select x-model="sub.assigned_to" @change="saveSub(sub, 'assigned_to')"
+                                                        x-init="$nextTick(() => { $el.value = sub.assigned_to })"
+                                                        class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
+                                                    <option value="">— Unassigned —</option>
+                                                    <template x-for="u in eligibleFor(sub.tsr_id, sub.assigned_to)" :key="u.id">
+                                                        <option :value="u.id" x-text="u.name"></option>
+                                                    </template>
+                                                </select>
+                                            @else
+                                                <span class="text-slate-600" x-text="sub.assignee_name ?? '—'"></span>
+                                            @endif
+                                        </td>
+                                        <td class="px-3 py-1.5 text-slate-500 text-[12px] tabular-nums" x-text="sub.assigned_date ?? '—'"></td>
+                                        <td class="px-3 py-1.5 text-right tabular-nums">
+                                            <span x-text="sub.expected_hours ?? '—'"></span>
+                                            <span class="text-[10px] text-slate-400 ml-0.5" title="Auto-sliced from the main task's hours">auto</span>
+                                        </td>
+                                        <td class="px-3 py-1.5 text-right">
+                                            @if($canManageWorkflowStatus)
+                                                <button x-show="sub.status !== 'done'" @click="completeSubtask(sub)"
+                                                        class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Done</button>
+                                            @endif
+                                        </td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </template>
+            </div>
+        </div>
+    @endif
+
+    <script>
+    function workflowPanel(initialRows, tsrs, employees, tsrEligibility, workflowId, lodAreaFactor) {
+        return {
+            rows: initialRows.map(r => ({ ...r, _saving: false })),
+            tsrs, employees, tsrEligibility, workflowId,
+            lodAreaFactor: Number(lodAreaFactor) || 1,
+            view: 'diagram',
+
+            // Actual h = K × LOD × area × employee_factor. Method "Resp" is
+            // a zero-time gate (handled in TaskScheduler), so the column
+            // shows 0 for those.
+            actualHours(row) {
+                if (row.method === 'Resp') return 0;
+                const k = parseFloat(row.expected_hours ?? 0);
+                if (!(k > 0)) return null;
+                const ef = parseFloat(row.employee_hours_factor ?? 1) || 1;
+                return Math.round(k * this.lodAreaFactor * ef * 100) / 100;
+            },
+
+            // ---- Tree helpers ------------------------------------------------
+            // `rows` is strictly root tasks. Their subtasks live in
+            // row.subtasks (the dedicated `subtasks` table).
+            topLevel() {
+                return [...this.rows].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            },
+            subtasksOf(task) {
+                return (task.subtasks ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            },
+            // Count of subtasks still in flight (locked / open / in_progress).
+            // Used to gate "Mark phase done".
+            pendingSubsOf(task) {
+                return this.subtasksOf(task).filter(s => s.status !== 'done' && s.status !== 'skipped').length;
+            },
+            allSubtasks() {
+                return this.rows.flatMap(r => this.subtasksOf(r));
+            },
+            jumpToParent: null, // set when navigating from Main tasks → Subtasks tab
+            statusChip(status) {
+                return {
+                    locked:      'bg-slate-100 text-slate-500',
+                    open:        'bg-sky-100 text-sky-700',
+                    in_progress: 'bg-amber-100 text-amber-700',
+                    done:        'bg-emerald-100 text-emerald-700',
+                    skipped:     'bg-slate-100 text-slate-400',
+                }[status] ?? 'bg-slate-100 text-slate-500';
+            },
+            empStatusChip(s) {
+                return {
+                    to_do:       'bg-slate-100 text-slate-600',
+                    in_progress: 'bg-amber-100 text-amber-700',
+                    done:        'bg-emerald-100 text-emerald-700',
+                }[s] ?? 'bg-slate-100 text-slate-500';
+            },
+            phaseRing(phase) {
+                return {
+                    locked:      'border-slate-200',
+                    open:        'border-sky-300 shadow-sky-100',
+                    in_progress: 'border-amber-300 shadow-amber-100',
+                    done:        'border-emerald-300 shadow-emerald-100',
+                    skipped:     'border-slate-200 opacity-60',
+                }[phase.status] ?? 'border-slate-200';
+            },
+
+
+            /**
+             * Engineers eligible for a given TSR. If `keepAssignedId` is provided
+             * and that user isn't in the eligibility list (e.g., they were assigned
+             * before the list was tightened, or by a seeder), include them anyway
+             * with a "(not eligible)" marker — otherwise the <select> wouldn't be
+             * able to preselect the saved assignee and the row would falsely look
+             * Unassigned on refresh.
+             *
+             * Empty eligibility list = no restriction → return all employees.
+             */
+            eligibleFor(tsrId, keepAssignedId = null) {
+                let base;
+                if (!tsrId) {
+                    base = this.employees;
+                } else {
+                    const allowed = this.tsrEligibility[String(tsrId)];
+                    base = (!allowed || allowed.length === 0)
+                        ? this.employees
+                        : this.employees.filter(u => allowed.includes(String(u.id)));
+                }
+
+                if (keepAssignedId && !base.find(u => String(u.id) === String(keepAssignedId))) {
+                    const current = this.employees.find(u => String(u.id) === String(keepAssignedId));
+                    if (current) base = [{ ...current, name: current.name + ' (not eligible)' }, ...base];
+                }
+                return base;
+            },
+            error: '',
+
+            // Case-request modal state (engineer-only path)
+            reqOpen: false,
+            reqTask: null,
+            reqDraft: { to_case: '', reason: '' },
+            reqError: '',
+            reqBusy: false,
+            openRequest(row) {
+                this.reqTask  = row;
+                this.reqDraft = { to_case: '', reason: '' };
+                this.reqError = '';
+                this.reqOpen  = true;
+            },
+            closeRequest() {
+                this.reqOpen = false; this.reqTask = null; this.reqError = '';
+            },
+            async submitRequest() {
+                this.reqError = ''; this.reqBusy = true;
+                try {
+                    const res = await fetch(`/tasks/${this.reqTask.id}/case-requests`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(this.reqDraft),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'failed'));
+                    }
+                    this.reqTask.pending_to_case = this.reqDraft.to_case;
+                    this.reqTask.pending_reason  = this.reqDraft.reason;
+                    this.closeRequest();
+                } catch (e) {
+                    this.reqError = e.message;
+                } finally {
+                    this.reqBusy = false;
+                }
+            },
+
+            csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+
+            async save(row, field) {
+                row._saving = true;
+                try {
+                    const payload = {}; payload[field] = row[field] === '' ? null : row[field];
+                    const res = await fetch(`/tasks/${row.id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'save failed'));
+                    }
+                    const fresh = await fetch(`/tasks/${row.id}`, { headers: { 'Accept': 'application/json' }}).then(r => r.json());
+                    Object.assign(row, {
+                        assigned_to:            fresh.assigned_to !== null && fresh.assigned_to !== undefined ? String(fresh.assigned_to) : '',
+                        tsr_id:                 fresh.tsr_id !== null && fresh.tsr_id !== undefined ? String(fresh.tsr_id) : '',
+                        case:                   fresh.case,
+                        status:                 fresh.status,
+                        employee_status:        fresh.employee_status,
+                        assigned_date:          fresh.assigned_date?.slice(0,10) ?? '',
+                        expected_hours:         fresh.expected_hours,
+                        employee_hours_factor:  Number(fresh.employee_hours_factor ?? 1) || 1,
+                        client_expected_finish: fresh.client_expected_finish?.replace('T',' ').slice(0,16) ?? null,
+                        actual_expected_finish: fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null,
+                        delay_working_days:     fresh.delay_working_days,
+                    });
+                } catch (e) { alert(e.message); } finally { row._saving = false; }
+            },
+            async startTask(row) {
+                await fetch(`/tasks/${row.id}/start`, { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
+                location.reload();
+            },
+            async completeTask(row) {
+                const res = await fetch(`/tasks/${row.id}/complete`, {
+                    method: 'POST',
+                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() }
+                });
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({}));
+                    alert(body.message || `Couldn't mark done (HTTP ${res.status}).`);
+                    return;
+                }
+                location.reload();
+            },
+            async completeSubtask(row) {
+                await fetch(`/subtasks/${row.id}/complete`, { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
+                location.reload();
+            },
+            async saveSub(sub, field) {
+                const previous = sub[field];
+                try {
+                    const payload = {}; payload[field] = sub[field] === '' ? null : sub[field];
+                    const res = await fetch(`/subtasks/${sub.id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        const detail = body.errors
+                            ? Object.values(body.errors).flat().join(' ')
+                            : (body.message || `HTTP ${res.status}`);
+                        throw new Error(detail);
+                    }
+                } catch (e) {
+                    alert(e.message);
+                    // Reload so the dropdown re-syncs to the last persisted value.
+                    location.reload();
+                }
+            },
+        };
+    }
+    </script>
+</x-layout>

@@ -1,0 +1,692 @@
+@php
+    use App\Models\WorkflowTask;
+    use App\Models\User;
+    use App\Services\FactorCalculator;
+    use App\Services\TaskScheduler;
+
+    $me = auth()->user();
+    $isAdmin              = $me?->hasRole('admin') ?? false;
+    $canPickEmployee      = $me?->hasRole('admin', 'pm', 'finance', 'business developer');
+    $canEditCaseDirectly  = $me?->hasRole('admin', 'pm');
+    $canReorder           = $me?->hasRole('admin', 'pm');
+
+    $scheduler = TaskScheduler::fromConfig();
+    $factor    = app(FactorCalculator::class);
+
+    $assignees = $canPickEmployee
+        ? User::orderBy('name')->get(['id', 'name', 'role'])
+        : collect([$me])->filter();
+
+    // The request param `?user=` accepts a user id OR the literal "all".
+    // Admins default to "all" because they don't own a personal queue.
+    $userParam = request('user', $isAdmin ? 'all' : (string) $me?->id);
+    $showAll   = $canPickEmployee && $userParam === 'all';
+    $selectedUserId = $showAll ? null : (int) $userParam;
+
+    $heading    = $isAdmin ? 'Team queue' : 'My Queue';
+    $subheading = $showAll
+        ? 'All employees · ' . now()->format('D, d M Y')
+        : ('Spreadsheet-style task queue · ' . now()->format('D, d M Y'));
+
+    // Pre-render hero copy here so the component attributes stay simple —
+    // raw-HTML expressions inside `<x-…>` attributes confuse Blade's parser.
+    $heroEyebrow  = $isAdmin ? 'Team view' : 'Your queue';
+    $heroTitle    = $showAll
+        ? 'Every task across <span class="text-gradient">everyone</span>.'
+        : 'Every task you own, <span class="text-gradient">in order</span>.';
+    $heroSubtitle = $showAll
+        ? 'Read-only roll-up — sorted by assigned date, grouped by assignee.'
+        : 'Yellow cells are editable inputs (J · K · R). The rest — P · Q · S — recompute live as you save.';
+
+    $rows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests'])
+        ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
+        ->when($showAll, fn($q) => $q
+            ->whereNotNull('assigned_to')
+            // Group rows under each assignee so admins read the sheet per employee.
+            ->orderBy(User::select('name')->whereColumn('users.id', 'workflow_tasks.assigned_to')))
+        // queue_order (admin drag-and-drop) wins, then assigned_date, then id.
+        ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
+        ->orderBy('assigned_date')
+        ->orderBy('id')
+        ->get()
+        ->map(function (WorkflowTask $t) use ($scheduler, $factor) {
+            $pending = $t->caseRequests->firstWhere('status', 'pending');
+            // Each row may belong to a different project, so LOD × area is a
+            // per-row constant — JS will multiply K and the employee factor
+            // against it locally after every save.
+            $lodAreaFactor = $factor->complexityMultiplier($t);
+            return [
+                'id'                     => $t->id,
+                'status'                 => $t->status,
+                'employee_status'        => $t->employee_status,
+                'client'                 => $t->workflow?->project?->client?->name,
+                'condition'              => $t->workflow?->project?->client?->priority,
+                'task'                   => $t->tsr?->name ?? $t->name,
+                'method'                 => $t->tsr?->method,
+                'lod'                    => $t->workflow?->project?->lod,
+                'area'                   => $t->workflow?->project?->area,
+                'case'                   => $t->case,
+                'pending_to_case'        => $pending?->to_case,
+                'pending_reason'         => $pending?->reason,
+                'assigned_date'          => optional($t->assigned_date)?->format('Y-m-d'),
+                'queue_order'            => $t->queue_order,
+                'expected_hours'         => $t->expected_hours,
+                'employee_hours_factor'  => (float) ($t->employee_hours_factor ?? 1),
+                'lod_area_factor'        => round($lodAreaFactor, 4),
+                'client_expected_finish' => optional($t->client_expected_finish)?->format('Y-m-d H:i'),
+                'actual_expected_finish' => optional($t->actual_expected_finish)?->format('Y-m-d H:i'),
+                'manual_override_finish' => optional($t->manual_override_finish)?->format('Y-m-d H:i'),
+                'delay_working_days'     => $t->delay_working_days,
+                // Column T — derived live; not stored.
+                'delay_to_task_ratio'    => $scheduler->delayToTaskRatio($t),
+                'assignee_id'            => $t->assigned_to,
+                // Only useful when showing "all" — adds the assignee column.
+                'assignee'               => $t->assignee?->name,
+                'assignee_role'          => $t->assignee?->role,
+            ];
+        });
+@endphp
+
+<x-layout heading="{{ $heading }}" subheading="{{ $subheading }}">
+
+    <x-page-hero
+        :eyebrow="$heroEyebrow"
+        :title="$heroTitle"
+        :subtitle="$heroSubtitle"
+        tone="amber">
+        @if($canPickEmployee)
+            <select onchange="window.location.search='user='+this.value"
+                    class="text-sm bg-white/10 border-0 text-white rounded-xl px-3 py-2 focus:bg-white/20 focus:ring-2 focus:ring-white/40 transition">
+                <option value="all" @selected($showAll) class="text-slate-900">★ All employees</option>
+                @foreach($assignees as $u)
+                    <option value="{{ $u->id }}" @selected(! $showAll && $u->id === $selectedUserId) class="text-slate-900">{{ $u->name }} · {{ $u->role }}</option>
+                @endforeach
+            </select>
+        @else
+            <div class="inline-flex items-center gap-2 text-sm text-slate-200 bg-white/10 rounded-xl px-3 py-2">
+                <div class="h-6 w-6 rounded-full bg-linear-to-br from-sky-400 to-indigo-500 flex items-center justify-center text-xs font-semibold">{{ strtoupper(substr($me?->name ?? '?', 0, 1)) }}</div>
+                {{ $me?->name }}
+            </div>
+        @endif
+    </x-page-hero>
+
+    <div class="mt-5 mb-3 flex items-center justify-end text-xs text-slate-500">
+        Inline edits autosave · <kbd class="ml-2 px-1.5 py-0.5 bg-slate-100 rounded">Enter</kbd> to commit · <kbd class="ml-1 px-1.5 py-0.5 bg-slate-100 rounded">Esc</kbd> to revert
+    </div>
+
+    <div x-data="queueGrid({{ Js::from($rows) }}, { canReorder: {{ $canReorder ? 'true' : 'false' }} })">
+
+    {{-- Request modal --}}
+    <div x-show="reqOpen" x-cloak x-transition.opacity
+         class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div @click.outside="closeRequest()"
+             x-transition:enter="transition ease-out duration-200"
+             x-transition:enter-start="opacity-0 scale-95"
+             x-transition:enter-end="opacity-100 scale-100"
+             class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-semibold">Request scope change</h3>
+                    <p class="text-xs text-slate-500" x-text="reqTask?.task"></p>
+                </div>
+                <button @click="closeRequest()" class="text-slate-400 hover:text-slate-700 p-1">
+                    <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="p-5 space-y-4">
+                <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1.5">Requested case <span class="text-rose-500">*</span></label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button @click.prevent="reqDraft.to_case = 'edit'"
+                                type="button"
+                                class="p-3 rounded-xl border-2 text-left transition"
+                                :class="reqDraft.to_case === 'edit' ? 'border-amber-400 bg-amber-50' : 'border-slate-200 hover:border-slate-300'">
+                            <div class="font-medium text-sm">edit</div>
+                            <div class="text-[10px] text-slate-500 mt-0.5">Minor edits · ~27% of base hours</div>
+                        </button>
+                        <button @click.prevent="reqDraft.to_case = 'redesign'"
+                                type="button"
+                                class="p-3 rounded-xl border-2 text-left transition"
+                                :class="reqDraft.to_case === 'redesign' ? 'border-rose-400 bg-rose-50' : 'border-slate-200 hover:border-slate-300'">
+                            <div class="font-medium text-sm">redesign</div>
+                            <div class="text-[10px] text-slate-500 mt-0.5">Significant rework · ~79% of base hours</div>
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1.5">Reason <span class="text-rose-500">*</span></label>
+                    <textarea x-model="reqDraft.reason" rows="4" required minlength="5"
+                              placeholder="Explain why this task's scope changed (visible to admin/PM)…"
+                              class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"></textarea>
+                </div>
+                <div x-show="reqError" x-text="reqError" class="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></div>
+            </div>
+            <div class="px-5 py-4 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2">
+                <button @click="closeRequest()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-2">Cancel</button>
+                <button @click="submitRequest()" :disabled="!reqDraft.to_case || !reqDraft.reason || reqDraft.reason.length < 5 || reqBusy"
+                        class="text-sm font-semibold text-white bg-linear-to-r from-indigo-500 via-violet-500 to-fuchsia-500 disabled:opacity-50 hover:scale-[1.02] disabled:hover:scale-100 rounded-xl px-4 py-2 shadow-md transition">
+                    <span x-show="!reqBusy">Send request</span>
+                    <span x-show="reqBusy" x-cloak>Sending…</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    {{-- When showing every employee, render a separate card+table per
+         assignee so admins can read each queue in isolation. The single-user
+         view collapses to one untitled group. --}}
+    <template x-for="group in groupedRows()" :key="group.key">
+    <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2 mb-5">
+
+        @if($showAll)
+            <div class="px-4 py-3 bg-indigo-50/40 border-b border-slate-200 flex items-center gap-3">
+                <div class="h-8 w-8 rounded-full bg-linear-to-br from-sky-400 to-indigo-500 text-white flex items-center justify-center text-xs font-semibold"
+                     x-text="(group.name ?? '?')[0]?.toUpperCase()"></div>
+                <div class="leading-tight">
+                    <div class="font-semibold text-sm" x-text="group.name ?? '— Unassigned —'"></div>
+                    <div class="text-[10px] uppercase tracking-widest text-slate-400" x-text="group.role ?? ''"></div>
+                </div>
+                <span class="ml-auto text-[11px] text-slate-500"><span x-text="group.rows.length"></span> tasks</span>
+            </div>
+        @endif
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-xs">
+                <thead class="bg-slate-50 text-slate-600 sticky top-0 z-10">
+                    <tr class="border-b border-slate-200">
+                        @if($canReorder)
+                            <th class="px-1 py-2 text-center font-medium w-6" title="Drag to reorder this employee's queue"></th>
+                        @endif
+                        <th class="px-2 py-2 text-left font-medium w-10">#</th>
+                        <th class="px-2 py-2 text-left font-medium" title="Workflow status — admin/PM only">Workflow</th>
+                        <th class="px-2 py-2 text-left font-medium bg-amber-50" title="Your personal progress on this task">My status</th>
+                        <th class="px-2 py-2 text-left font-medium">Client</th>
+                        <th class="px-2 py-2 text-left font-medium">Cond.</th>
+                        <th class="px-2 py-2 text-left font-medium">Task</th>
+                        <th class="px-2 py-2 text-left font-medium">LOD</th>
+                        <th class="px-2 py-2 text-left font-medium">Method</th>
+                        <th class="px-2 py-2 text-right font-medium">Area</th>
+                        <th class="px-2 py-2 text-left font-medium">Case</th>
+                        <th class="px-2 py-2 text-left font-medium bg-amber-50">J · Assigned</th>
+                        <th class="px-2 py-2 text-right font-medium bg-amber-50" title="Client-promised hours: TSR base × case × priority. LOD and area do NOT affect this — they only stretch the actual Q chain.">K · Client h</th>
+                        <th class="px-2 py-2 text-right font-medium" title="Actual hours = K × LOD × area × employee factor. Read-only.">Actual h</th>
+                        <th class="px-2 py-2 text-left font-medium" title="Client-promised finish = assigned date + K. Fixed against LOD/area; only priority moves it.">P · Client expec.</th>
+                        <th class="px-2 py-2 text-left font-medium" title="Actual employee finish = chain start + K × LOD × area × employee factor.">Q · Expected</th>
+                        <th class="px-2 py-2 text-left font-medium bg-amber-50">R · Override</th>
+                        <th class="px-2 py-2 text-right font-medium" title="Delay to client: working days between P and (R || Q), shown as percentage where 1 working day = 100%.">S · Delay (client)</th>
+                        <th class="px-2 py-2 text-right font-medium" title="Delay to task: (R − Q) calendar days × workday hours ÷ K. Skipped for Client Meetings or undelivered tasks.">T · Delay (task)</th>
+                    </tr>
+                </thead>
+                <tbody x-init="initSortable($el, group)">
+                    <template x-for="(row, idx) in group.rows" :key="row.id">
+                        <tr class="border-b border-slate-100 hover:bg-slate-50/60"
+                            :data-task-id="row.id"
+                            :draggable="canReorder ? 'true' : 'false'"
+                            :class="row._saving && 'opacity-60'">
+                            @if($canReorder)
+                                <td class="px-1 py-1.5 text-center cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-600 select-none drag-handle"
+                                    title="Drag to reorder">
+                                    <svg class="h-3.5 w-3.5 inline-block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                                </td>
+                            @endif
+                            <td class="px-2 py-1.5 text-slate-400 tabular-nums" x-text="idx + 1"></td>
+
+                            <td class="px-2 py-1.5">
+                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
+                                      :class="statusTone(row.status)">
+                                    <span class="h-1.5 w-1.5 rounded-full" :class="statusDot(row.status)"></span>
+                                    <span x-text="row.status"></span>
+                                </span>
+                            </td>
+
+                            {{-- My status: editable by the assignee. Once "done", the engineer is
+                                 locked out — only an approved case-change reopens the row.
+                                 x-show (CSS toggle) instead of x-if (DOM teardown) so the @change
+                                 handler is guaranteed to fire when the user picks Done — x-if's
+                                 DOM removal can race the change-event listener. --}}
+                            <td class="px-2 py-1.5 bg-amber-50/30">
+                                <select x-show="row.employee_status !== 'done'"
+                                        x-model="row.employee_status" @change="save(row, 'employee_status')"
+                                        x-init="$nextTick(() => { $el.value = row.employee_status })"
+                                        :class="{
+                                            'bg-slate-100 text-slate-700 ring-slate-200': row.employee_status === 'to_do',
+                                            'bg-amber-100 text-amber-700 ring-amber-200': row.employee_status === 'in_progress',
+                                        }"
+                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                    <option value="to_do">To do</option>
+                                    <option value="in_progress">In progress</option>
+                                    <option value="done">Done</option>
+                                </select>
+                                <span x-show="row.employee_status === 'done'"
+                                      class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200"
+                                      title="You marked this done. Request an edit/redesign to reopen.">
+                                    <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                    Done · locked
+                                </span>
+                            </td>
+
+                            <td class="px-2 py-1.5 text-slate-700" x-text="row.client ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-slate-500" x-text="row.condition ?? '—'"></td>
+                            <td class="px-2 py-1.5 font-medium" x-text="row.task ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-slate-500" x-text="row.lod ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
+                            <td class="px-2 py-1.5 text-right tabular-nums text-slate-500" x-text="row.area ?? '—'"></td>
+
+                            {{-- Case: editable for admin/PM, request-only for engineers --}}
+                            <td class="px-2 py-1.5">
+                                @if($canEditCaseDirectly)
+                                    <div class="flex items-center gap-1.5">
+                                        <div class="relative inline-block">
+                                            <select x-model="row.case" @change="save(row, 'case')"
+                                                    x-init="$nextTick(() => { $el.value = row.case })"
+                                                    :class="{
+                                                        'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
+                                                        'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
+                                                        'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
+                                                    }"
+                                                    class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                                <option>Normal</option>
+                                                <option>edit</option>
+                                                <option>redesign</option>
+                                            </select>
+                                            <svg class="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 pointer-events-none"
+                                                 :class="{
+                                                     'text-slate-500': row.case === 'Normal',
+                                                     'text-amber-600': row.case === 'edit',
+                                                     'text-rose-600':  row.case === 'redesign',
+                                                 }"
+                                                 fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                                            </svg>
+                                        </div>
+                                        <template x-if="row.pending_to_case">
+                                            <a href="{{ route('approvals.page') }}"
+                                               :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
+                                               class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
+                                                pending: <span x-text="row.pending_to_case"></span>
+                                            </a>
+                                        </template>
+                                    </div>
+                                @else
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="text-xs text-slate-700" x-text="row.case"></span>
+                                        <template x-if="row.pending_to_case">
+                                            <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700"
+                                                  :title="`Pending: requested ${row.pending_to_case}`">
+                                                pending: <span x-text="row.pending_to_case"></span>
+                                            </span>
+                                        </template>
+                                        <template x-if="!row.pending_to_case">
+                                            <button @click="openRequest(row)"
+                                                    class="text-[10px] text-indigo-600 hover:underline">
+                                                request
+                                            </button>
+                                        </template>
+                                    </div>
+                                @endif
+                            </td>
+
+                            {{-- J: Assigned date (editable) --}}
+                            <td class="px-2 py-1.5 bg-amber-50/30">
+                                <input type="date" class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none w-32"
+                                       x-model="row.assigned_date"
+                                       @change="save(row, 'assigned_date')">
+                            </td>
+
+                            {{-- K: Expected hours (editable) --}}
+                            <td class="px-2 py-1.5 bg-amber-50/30 text-right">
+                                <input type="number" step="0.25" min="0"
+                                       class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded text-right tabular-nums w-20 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                       x-model="row.expected_hours"
+                                       @change="save(row, 'expected_hours')">
+                            </td>
+
+                            {{-- Actual h: derived (K × LOD × area × employee factor). Read-only. --}}
+                            <td class="px-2 py-1.5 text-right tabular-nums text-slate-500"
+                                :title="`K (${row.expected_hours ?? '—'}h) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
+                                <template x-if="actualHours(row) !== null">
+                                    <span><span x-text="actualHours(row)"></span>h</span>
+                                </template>
+                                <span x-show="actualHours(row) === null" class="text-slate-400">—</span>
+                            </td>
+
+                            {{-- P: client expected (computed) --}}
+                            <td class="px-2 py-1.5 text-slate-500 tabular-nums" x-text="row.client_expected_finish ?? '—'"></td>
+
+                            {{-- Q: actual expected (computed) --}}
+                            <td class="px-2 py-1.5 tabular-nums" x-text="row.actual_expected_finish ?? '—'"></td>
+
+                            {{-- R: manual override (editable) --}}
+                            <td class="px-2 py-1.5 bg-amber-50/30">
+                                <input type="datetime-local"
+                                       class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded w-44 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                       :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
+                                       @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
+                            </td>
+
+                            {{-- S: delay to client (computed) — sheet formats this as % where 1 working day = 100%. --}}
+                            <td class="px-2 py-1.5 text-right tabular-nums">
+                                <template x-if="row.delay_working_days !== null">
+                                    <span class="px-2 py-0.5 rounded-full"
+                                          :title="(row.delay_working_days > 0 ? '+' : '') + row.delay_working_days + ' working day(s)'"
+                                          :class="row.delay_working_days > 0
+                                                    ? 'bg-rose-50 text-rose-700'
+                                                    : (row.delay_working_days < 0 ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700')">
+                                        <span x-text="formatPct(row.delay_working_days)"></span>
+                                    </span>
+                                </template>
+                                <span x-show="row.delay_working_days === null" class="text-slate-400">—</span>
+                            </td>
+
+                            {{-- T: delay to task (computed live; ratio of (R−Q) workday-hours ÷ K). --}}
+                            <td class="px-2 py-1.5 text-right tabular-nums">
+                                <template x-if="row.delay_to_task_ratio !== null && row.delay_to_task_ratio !== undefined">
+                                    <span class="px-2 py-0.5 rounded-full"
+                                          :title="(row.delay_to_task_ratio > 0 ? '+' : '') + (row.delay_to_task_ratio * 100).toFixed(0) + '% of task length'"
+                                          :class="row.delay_to_task_ratio > 0
+                                                    ? 'bg-rose-50 text-rose-700'
+                                                    : (row.delay_to_task_ratio < 0 ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700')">
+                                        <span x-text="formatPct(row.delay_to_task_ratio)"></span>
+                                    </span>
+                                </template>
+                                <span x-show="row.delay_to_task_ratio === null || row.delay_to_task_ratio === undefined" class="text-slate-400">—</span>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500 flex justify-between">
+            <div><span x-text="group.rows.length"></span> tasks</div>
+            <div>Working hours: {{ config('scheduling.workday_start_hour') }}:00–{{ config('scheduling.workday_end_hour') }}:00 · Weekend Fri/Sat</div>
+        </div>
+    </div>
+    </template>
+
+    @if($showAll)
+        <div class="text-xs text-slate-500 mt-2 flex justify-between">
+            <div><span x-text="rows.length"></span> tasks across <span x-text="groupedRows().length"></span> employees</div>
+        </div>
+    @endif
+    </div>
+
+    <script>
+    function queueGrid(initialRows, opts = {}) {
+        return {
+            rows: initialRows.map(r => ({ ...r, _saving: false })),
+            showAll: {{ $showAll ? 'true' : 'false' }},
+            canReorder: !!opts.canReorder,
+
+            // Actual h = K × LOD × area × employee_factor. Each row carries
+            // its own lod_area_factor because rows can span multiple projects.
+            // Resp-method tasks consume zero chain time (handled in TaskScheduler).
+            actualHours(row) {
+                if (row.method === 'Resp') return 0;
+                const k = parseFloat(row.expected_hours ?? 0);
+                if (!(k > 0)) return null;
+                const la = parseFloat(row.lod_area_factor ?? 1) || 1;
+                const ef = parseFloat(row.employee_hours_factor ?? 1) || 1;
+                return Math.round(k * la * ef * 100) / 100;
+            },
+
+            // 1 working-day = 100%; matches the spreadsheet's NETWORKDAYS-as-%
+            // display. The same helper handles the T column ratio.
+            formatPct(value) {
+                if (value === null || value === undefined || isNaN(value)) return '—';
+                const sign = value > 0 ? '+' : '';
+                return sign + Math.round(value * 100) + '%';
+            },
+
+            // Native HTML5 drag-and-drop, wired through event delegation on the
+            // <tbody> so newly-rendered rows (after a reorder) keep working
+            // without re-attaching listeners. `draggable="true"` is set
+            // declaratively via `:draggable="canReorder ..."` on the <tr> —
+            // doing it lazily here misses the first dragstart on each row.
+            initSortable(tbody, group) {
+                if (!this.canReorder) return;
+                if (tbody.__sortableBound) return;
+                tbody.__sortableBound = true;
+
+                const clearHints = () => {
+                    tbody.querySelectorAll('tr').forEach(r => r.classList.remove('ring-2','ring-indigo-300','ring-inset','opacity-40'));
+                };
+
+                tbody.addEventListener('dragstart', (e) => {
+                    const tr = e.target.closest('tr');
+                    if (!tr || !tbody.contains(tr)) return;
+                    tbody.__dragRowId = Number(tr.dataset.taskId);
+                    e.dataTransfer.effectAllowed = 'move';
+                    // Some browsers need a payload before dragstart will fire.
+                    try { e.dataTransfer.setData('text/plain', String(tbody.__dragRowId)); } catch (_) {}
+                    tr.classList.add('opacity-40');
+                });
+                tbody.addEventListener('dragend', () => {
+                    clearHints();
+                    tbody.__dragRowId = null;
+                });
+                tbody.addEventListener('dragover', (e) => {
+                    if (tbody.__dragRowId == null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const tr = e.target.closest('tr');
+                    if (!tr || !tbody.contains(tr)) return;
+                    tbody.querySelectorAll('tr').forEach(r => r.classList.remove('ring-2','ring-indigo-300','ring-inset'));
+                    tr.classList.add('ring-2','ring-indigo-300','ring-inset');
+                });
+                tbody.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const tr = e.target.closest('tr');
+                    clearHints();
+                    if (!tr || !tbody.contains(tr)) return;
+                    const dropRowId = Number(tr.dataset.taskId);
+                    const dragRowId = tbody.__dragRowId;
+                    tbody.__dragRowId = null;
+                    if (!dragRowId || dragRowId === dropRowId) return;
+                    this.handleDrop(group, dragRowId, dropRowId);
+                });
+            },
+            async handleDrop(group, dragId, dropId) {
+                // groupedRows() builds a fresh wrapper on every render, so
+                // mutating `group.rows` doesn't survive — we have to splice
+                // `this.rows` (the master array) directly. Because dragging is
+                // confined to one assignee's group, moving within the master
+                // array preserves group adjacency.
+                const fromGlobal = this.rows.findIndex(r => r.id === dragId);
+                const toGlobal   = this.rows.findIndex(r => r.id === dropId);
+                if (fromGlobal < 0 || toGlobal < 0) return;
+
+                const [moved] = this.rows.splice(fromGlobal, 1);
+                // After splicing-out, the destination index may have shifted by 1.
+                const adjusted = fromGlobal < toGlobal ? toGlobal - 1 : toGlobal;
+                this.rows.splice(adjusted, 0, moved);
+
+                const assigneeId = moved.assignee_id;
+                if (!assigneeId) return;
+                // Rebuild the per-assignee task list from the new master order.
+                const taskIds = this.rows.filter(r => r.assignee_id === assigneeId).map(r => r.id);
+
+                try {
+                    const res = await fetch('/tasks/reorder', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                        },
+                        body: JSON.stringify({ assignee_id: assigneeId, task_ids: taskIds }),
+                    });
+                    if (!res.ok) throw new Error(await res.text());
+                    // Pick up the recomputed P/Q/S/T for every row in this queue.
+                    await this.refreshQueue(taskIds);
+                } catch (e) {
+                    console.error('Reorder failed', e);
+                    alert('Reorder failed: ' + e.message);
+                }
+            },
+            async refreshQueue(taskIds) {
+                // After a reorder the entire chain may have new Q/S/T values.
+                // Refetch each task and copy the recomputed fields onto the
+                // matching row in place.
+                const fetches = taskIds.map(id =>
+                    fetch(`/tasks/${id}`, { headers: { Accept: 'application/json' } })
+                        .then(r => r.ok ? r.json() : null)
+                        .catch(() => null)
+                );
+                const results = await Promise.all(fetches);
+                for (const fresh of results) {
+                    if (!fresh) continue;
+                    const row = this.rows.find(r => r.id === fresh.id);
+                    if (!row) continue;
+                    if (fresh.client_expected_finish !== undefined) row.client_expected_finish = fresh.client_expected_finish?.replace('T',' ').slice(0,16) ?? null;
+                    if (fresh.actual_expected_finish !== undefined) row.actual_expected_finish = fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null;
+                    if (fresh.manual_override_finish !== undefined) row.manual_override_finish = fresh.manual_override_finish?.replace('T',' ').slice(0,16) ?? null;
+                    if (fresh.delay_working_days !== undefined) row.delay_working_days = fresh.delay_working_days;
+                    if (fresh.queue_order !== undefined) row.queue_order = fresh.queue_order;
+                    if (fresh.employee_hours_factor !== undefined) row.employee_hours_factor = Number(fresh.employee_hours_factor) || 1;
+                }
+                // T isn't persisted, so recompute locally from the refreshed Q + R.
+                for (const id of taskIds) {
+                    const row = this.rows.find(r => r.id === id);
+                    if (row) row.delay_to_task_ratio = this.computeDelayToTask(row);
+                }
+            },
+            computeDelayToTask(row) {
+                if (row.method === 'Client Meeting') return null;
+                if (!row.manual_override_finish || !row.actual_expected_finish) return null;
+                const hours = parseFloat(row.expected_hours ?? 0);
+                if (!(hours > 0)) return null;
+                const r = new Date(row.manual_override_finish.replace(' ', 'T'));
+                const q = new Date(row.actual_expected_finish.replace(' ', 'T'));
+                if (isNaN(r) || isNaN(q)) return null;
+                const days = (r.getTime() - q.getTime()) / 86400000;
+                // hoursPerDay from server config (Blade-injected).
+                return Math.round(days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours * 10000) / 10000;
+            },
+
+            // Group rows under their assignee so the admin view can render
+            // one table per employee. Single-user view falls back to a
+            // single group with no header.
+            groupedRows() {
+                if (!this.showAll) {
+                    return [{ key: '__self__', name: null, role: null, rows: this.rows }];
+                }
+                const groups = new Map();
+                for (const r of this.rows) {
+                    const key = r.assignee ?? '__unassigned__';
+                    if (!groups.has(key)) {
+                        groups.set(key, { key, name: r.assignee ?? null, role: r.assignee_role ?? null, rows: [] });
+                    }
+                    groups.get(key).rows.push(r);
+                }
+                return Array.from(groups.values())
+                    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
+            },
+
+            // Case-request modal state
+            reqOpen: false,
+            reqTask: null,
+            reqDraft: { to_case: '', reason: '' },
+            reqError: '',
+            reqBusy: false,
+
+            openRequest(row) {
+                this.reqTask  = row;
+                this.reqDraft = { to_case: '', reason: '' };
+                this.reqError = '';
+                this.reqOpen  = true;
+            },
+            closeRequest() {
+                this.reqOpen  = false;
+                this.reqTask  = null;
+                this.reqError = '';
+            },
+            async submitRequest() {
+                this.reqError = ''; this.reqBusy = true;
+                try {
+                    const res = await fetch(`/tasks/${this.reqTask.id}/case-requests`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content },
+                        body: JSON.stringify(this.reqDraft),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'failed'));
+                    }
+                    // Show pending chip locally without reload
+                    this.reqTask.pending_to_case = this.reqDraft.to_case;
+                    this.reqTask.pending_reason  = this.reqDraft.reason;
+                    this.closeRequest();
+                } catch (e) {
+                    this.reqError = e.message;
+                } finally {
+                    this.reqBusy = false;
+                }
+            },
+
+            statusTone(s) {
+                return {
+                    locked:      'bg-slate-100 text-slate-500',
+                    open:        'bg-sky-100 text-sky-700',
+                    in_progress: 'bg-amber-100 text-amber-700',
+                    done:        'bg-emerald-100 text-emerald-700',
+                    skipped:     'bg-slate-100 text-slate-400',
+                }[s] ?? 'bg-slate-100 text-slate-500';
+            },
+            statusDot(s) {
+                return {
+                    locked: 'bg-slate-400', open: 'bg-sky-500',
+                    in_progress: 'bg-amber-500', done: 'bg-emerald-500',
+                    skipped: 'bg-slate-300',
+                }[s] ?? 'bg-slate-400';
+            },
+            async save(row, field) {
+                row._saving = true;
+                try {
+                    const payload = {};
+                    payload[field] = row[field];
+                    const res = await fetch(`/tasks/${row.id}`, {
+                        method: 'PATCH',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                        },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) throw new Error(await res.text());
+                    // After PATCH, refetch the row to pick up recomputed P/Q/S.
+                    // If the refetch fails for any reason, the optimistic local
+                    // value is authoritative — never blank out fields just
+                    // because the GET returned an error JSON.
+                    const refetch = await fetch(`/tasks/${row.id}`, {
+                        headers: {'Accept': 'application/json'},
+                    });
+                    if (!refetch.ok) return;
+                    const fresh = await refetch.json();
+                    const updates = {};
+                    const setIfPresent = (key, value) => {
+                        if (value !== undefined) updates[key] = value;
+                    };
+                    setIfPresent('client_expected_finish', fresh.client_expected_finish?.replace('T',' ').slice(0,16) ?? null);
+                    setIfPresent('actual_expected_finish', fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null);
+                    setIfPresent('manual_override_finish', fresh.manual_override_finish?.replace('T',' ').slice(0,16) ?? null);
+                    setIfPresent('delay_working_days', fresh.delay_working_days);
+                    setIfPresent('expected_hours', fresh.expected_hours);
+                    setIfPresent('employee_hours_factor', fresh.employee_hours_factor !== undefined ? (Number(fresh.employee_hours_factor) || 1) : undefined);
+                    setIfPresent('employee_status', fresh.employee_status);
+                    Object.assign(row, updates);
+                    // Recompute T locally from the refreshed Q/R/K — it's not
+                    // stored, so the API never sends it back.
+                    row.delay_to_task_ratio = this.computeDelayToTask(row);
+                } catch (e) {
+                    console.error('Save failed', e);
+                    alert('Save failed: ' + e.message);
+                } finally {
+                    row._saving = false;
+                }
+            },
+        };
+    }
+    </script>
+</x-layout>

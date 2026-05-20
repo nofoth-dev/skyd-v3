@@ -1,0 +1,416 @@
+@php
+    use App\Models\client as ClientModel;
+    use App\Models\Project;
+    use App\Models\WorkflowTask;
+
+    // One row per project; if a client has no projects, one row with empty project fields.
+    $clients = ClientModel::with(['projects.workflow.tasks'])->orderBy('name')->get();
+
+    $rows = collect();
+    $i = 0;
+
+    foreach ($clients as $c) {
+        if ($c->projects->isEmpty()) {
+            $rows->push([
+                'i' => ++$i,
+                'client_id'         => $c->id,
+                'client_name'       => $c->name,
+                'client_email'      => $c->email,
+                'client_phone'      => $c->phone,
+                'client_address'    => $c->address,
+                'client_priority'   => $c->priority,
+                'project_id'        => null,
+                'project_name'      => null,
+                'project_status'    => null,
+                'lod'               => null,
+                'area'              => null,
+                'sign_date'         => null,
+                'start_date'        => null,
+                'has_workflow'      => false,
+                'workflow_status'   => null,
+                'tasks_done'        => 0,
+                'tasks_total'       => 0,
+                'progress'          => 0,
+                'delay_max'         => null,
+            ]);
+            continue;
+        }
+
+        foreach ($c->projects->sortByDesc('created_at') as $p) {
+            $tasks = $p->workflow?->tasks ?? collect();
+            $done  = $tasks->where('status', 'done')->count();
+            $total = $tasks->count();
+            $maxDelay = $tasks->max('delay_working_days');
+            $rows->push([
+                'i'                 => ++$i,
+                'client_id'         => $c->id,
+                'client_name'       => $c->name,
+                'client_email'      => $c->email,
+                'client_phone'      => $c->phone,
+                'client_address'    => $c->address,
+                'client_priority'   => $c->priority,
+                'project_id'        => $p->id,
+                'project_name'      => $p->name,
+                'project_status'    => $p->status,
+                'lod'               => $p->lod,
+                'area'              => $p->area,
+                'sign_date'         => optional($p->sign_date)->format('Y-m-d'),
+                'start_date'        => optional($p->start_date)->format('Y-m-d'),
+                'has_workflow'      => (bool) $p->workflow,
+                'workflow_status'   => $p->workflow?->status,
+                'tasks_done'        => $done,
+                'tasks_total'       => $total,
+                'progress'          => $total > 0 ? (int) round($done / $total * 100) : 0,
+                'delay_max'         => $maxDelay,
+            ]);
+        }
+    }
+
+    $clientOptions = $clients->map(fn ($c) => ['id' => $c->id, 'name' => $c->name])->values();
+@endphp
+
+<x-layout heading="CRM" subheading="Client × Project × Workflow · {{ $rows->count() }} rows · one row per project">
+
+    <div x-data="crmGrid({{ Js::from($rows) }}, {{ Js::from($clientOptions) }})" class="space-y-5">
+
+        <x-page-hero
+            eyebrow="Master view"
+            title='Every <span class="text-gradient">client</span>, every project, in one row.'
+            subtitle="Edit anything inline. Coloured bands show what each cell belongs to — client info, project details, workflow progress."
+            tone="indigo">
+            <div class="flex items-center gap-2">
+                <input type="search" placeholder="Search rows…" x-model="filter"
+                       class="text-sm bg-white/10 border-0 placeholder-slate-300 text-white rounded-xl px-3 py-2 focus:bg-white/20 focus:ring-2 focus:ring-white/40 transition w-48">
+                <button @click="addingProject = true"
+                        class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] active:scale-100 transition px-4 py-2 shadow-lg">
+                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
+                    Project
+                </button>
+                <button @click="addingClient = true"
+                        class="inline-flex items-center gap-1.5 text-sm font-medium rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur text-white px-4 py-2 transition">
+                    Client
+                </button>
+            </div>
+        </x-page-hero>
+
+        {{-- New client form --}}
+        <div x-show="addingClient" x-cloak x-transition
+             class="bg-white border-2 border-dashed border-slate-300 rounded-xl p-4 shadow-sm">
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-2">
+                <input x-model="clientDraft.name"     placeholder="Name *"          class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <input x-model="clientDraft.email"    placeholder="Email"           class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <input x-model="clientDraft.phone"    placeholder="Phone"           class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <input x-model="clientDraft.address"  placeholder="Address"         class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <select x-model="clientDraft.priority" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                    <option value="standard">standard</option>
+                    <option value="priority">priority</option>
+                    <option value="critical">critical</option>
+                </select>
+            </div>
+            <div class="mt-3 flex items-center gap-2 justify-end">
+                <button @click="addingClient = false" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+                <button @click="createClient()" :disabled="!clientDraft.name"
+                        class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+                    Save client
+                </button>
+            </div>
+            <div x-show="error" x-text="error" class="mt-2 text-xs text-rose-600"></div>
+        </div>
+
+        {{-- New project form --}}
+        <div x-show="addingProject" x-cloak x-transition
+             class="bg-white border-2 border-dashed border-sky-300 rounded-xl p-4 shadow-sm">
+            <div class="grid grid-cols-1 md:grid-cols-6 gap-2">
+                <select x-model="projectDraft.client_id" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
+                    <option value="">— Choose client *</option>
+                    <template x-for="c in clientOptions" :key="c.id">
+                        <option :value="c.id" x-text="c.name"></option>
+                    </template>
+                </select>
+                <input x-model="projectDraft.name" placeholder="Project name *" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
+                <select x-model="projectDraft.lod" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                    <option value="200">LOD 200</option>
+                    <option value="300">LOD 300</option>
+                    <option value="400">LOD 400</option>
+                </select>
+                <input type="number" x-model.number="projectDraft.area" placeholder="Area" min="0" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <input type="date" x-model="projectDraft.sign_date"  placeholder="Sign date"  class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <input type="date" x-model="projectDraft.start_date" placeholder="Start date" class="text-sm border-slate-300 rounded-lg px-3 py-2">
+                <select x-model="projectDraft.status" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
+                    <option value="in_progress">in progress</option>
+                    <option value="issues">issues</option>
+                    <option value="done">done</option>
+                    <option value="declined">declined</option>
+                    <option value="hold">hold</option>
+                </select>
+            </div>
+            <div class="mt-3 flex items-center gap-2 justify-end">
+                <button @click="addingProject = false" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+                <button @click="createProject()" :disabled="!projectDraft.client_id || !projectDraft.name"
+                        class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+                    Save project
+                </button>
+            </div>
+            <div x-show="error" x-text="error" class="mt-2 text-xs text-rose-600"></div>
+        </div>
+
+        {{-- The grid --}}
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2">
+            <div class="overflow-x-auto">
+                <table class="w-full text-xs">
+                    <thead class="bg-slate-50 text-slate-600 sticky top-0 z-10">
+                        <tr class="border-b border-slate-200">
+                            <th class="px-2 py-2 text-left w-8">#</th>
+                            {{-- Client block --}}
+                            <th class="px-2 py-2 text-left bg-indigo-50/50">Client</th>
+                            <th class="px-2 py-2 text-left bg-indigo-50/50">Email</th>
+                            <th class="px-2 py-2 text-left bg-indigo-50/50">Phone</th>
+                            <th class="px-2 py-2 text-left bg-indigo-50/50">Cond.</th>
+                            {{-- Project block --}}
+                            <th class="px-2 py-2 text-left bg-sky-50/50">Project</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50">Status</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50">LOD</th>
+                            <th class="px-2 py-2 text-right bg-sky-50/50">Area</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50">Signed</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50">Start</th>
+                            {{-- Workflow block --}}
+                            <th class="px-2 py-2 text-left bg-emerald-50/50">Workflow</th>
+                            <th class="px-2 py-2 text-left bg-emerald-50/50 w-44">Progress</th>
+                            <th class="px-2 py-2 text-right bg-emerald-50/50">Max delay</th>
+                            <th class="px-2 py-2 w-16"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template x-for="(row, idx) in filteredRows" :key="`${row.client_id}-${row.project_id ?? 'none'}-${idx}`">
+                            <tr class="border-b border-slate-100 hover:bg-slate-50/40"
+                                :class="row._saving && 'opacity-60'">
+                                <td class="px-2 py-1.5 text-slate-400 tabular-nums" x-text="row.i"></td>
+
+                                {{-- Client cells (editable) --}}
+                                <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-32 font-medium focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.client_name" @change="saveClient(row, 'name', row.client_name)">
+                                </td>
+                                <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-40 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.client_email" @change="saveClient(row, 'email', row.client_email)">
+                                </td>
+                                <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-28 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model="row.client_phone" @change="saveClient(row, 'phone', row.client_phone)">
+                                </td>
+                                <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                            x-model="row.client_priority" @change="saveClient(row, 'priority', row.client_priority)">
+                                        <option>standard</option>
+                                        <option>priority</option>
+                                        <option>critical</option>
+                                    </select>
+                                </td>
+
+                                {{-- Project cells (editable if project_id; otherwise placeholder) --}}
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-40 font-medium focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model="row.project_name" @change="saveProject(row, 'name', row.project_name)">
+                                    </td>
+                                </template>
+                                <template x-if="!row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20" colspan="6">
+                                        <button @click="prefillNewProject(row.client_id)"
+                                                class="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 hover:bg-amber-100">
+                                            + Add project for this client
+                                        </button>
+                                    </td>
+                                </template>
+
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                x-model="row.project_status" @change="saveProject(row, 'status', row.project_status)">
+                                            <option value="in_progress">in_progress</option>
+                                            <option>issues</option><option>done</option><option>declined</option><option>hold</option>
+                                        </select>
+                                    </td>
+                                </template>
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                x-model="row.lod" @change="saveProject(row, 'lod', row.lod)">
+                                            <option>200</option><option>300</option><option>400</option>
+                                        </select>
+                                    </td>
+                                </template>
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20 text-right">
+                                        <input type="number" min="0" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model.number="row.area" @change="saveProject(row, 'area', row.area)">
+                                    </td>
+                                </template>
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model="row.sign_date" @change="saveProject(row, 'sign_date', row.sign_date)">
+                                    </td>
+                                </template>
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model="row.start_date" @change="saveProject(row, 'start_date', row.start_date)">
+                                    </td>
+                                </template>
+
+                                {{-- Workflow cells (read-only display) --}}
+                                <td class="px-2 py-1.5 bg-emerald-50/20">
+                                    <template x-if="row.has_workflow">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-emerald-100 text-emerald-700"
+                                              x-text="row.workflow_status?.replace('_',' ')"></span>
+                                    </template>
+                                    <template x-if="row.project_id && !row.has_workflow">
+                                        <a :href="`/projects-page/${row.project_id}`"
+                                           class="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 hover:bg-amber-100">
+                                            + Create workflow
+                                        </a>
+                                    </template>
+                                    <template x-if="!row.project_id">
+                                        <span class="text-slate-300">—</span>
+                                    </template>
+                                </td>
+                                <td class="px-2 py-1.5 bg-emerald-50/20">
+                                    <template x-if="row.has_workflow">
+                                        <div>
+                                            <div class="flex justify-between text-[10px] text-slate-500 mb-0.5">
+                                                <span class="tabular-nums" x-text="`${row.tasks_done}/${row.tasks_total}`"></span>
+                                                <span class="tabular-nums" x-text="row.progress + '%'"></span>
+                                            </div>
+                                            <div class="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                                <div class="h-full bg-gradient-to-r from-sky-400 to-indigo-500" :style="`width: ${row.progress}%`"></div>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </td>
+                                <td class="px-2 py-1.5 bg-emerald-50/20 text-right">
+                                    <template x-if="row.delay_max !== null">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px]"
+                                              :class="row.delay_max > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'">
+                                            <span x-text="(row.delay_max > 0 ? '+' : '') + row.delay_max + 'd'"></span>
+                                        </span>
+                                    </template>
+                                    <span x-show="row.delay_max === null" class="text-slate-300">—</span>
+                                </td>
+                                <td class="px-2 py-1.5 text-right">
+                                    <template x-if="row.project_id">
+                                        <a :href="`/projects-page/${row.project_id}`" class="text-sky-600 hover:underline text-[11px]">Open →</a>
+                                    </template>
+                                </td>
+                            </tr>
+                        </template>
+                        <tr x-show="filteredRows.length === 0">
+                            <td colspan="15" class="py-12 text-center text-slate-400">No matching rows.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex justify-between">
+                <div>
+                    <span class="inline-block mr-3"><span class="inline-block w-2 h-2 bg-indigo-200 rounded mr-1 align-middle"></span> Client</span>
+                    <span class="inline-block mr-3"><span class="inline-block w-2 h-2 bg-sky-200 rounded mr-1 align-middle"></span> Project</span>
+                    <span class="inline-block"><span class="inline-block w-2 h-2 bg-emerald-200 rounded mr-1 align-middle"></span> Workflow</span>
+                </div>
+                <div><span x-text="filteredRows.length"></span> / <span x-text="rows.length"></span> rows</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    function crmGrid(initialRows, clientOptions) {
+        return {
+            rows: initialRows.map(r => ({ ...r, _saving: false })),
+            clientOptions,
+            filter: '',
+            addingClient: false,
+            addingProject: false,
+            error: '',
+            clientDraft: { name: '', email: '', phone: '', address: '', priority: 'standard' },
+            projectDraft: { client_id: '', name: '', status: 'in_progress', lod: '400', area: 400, sign_date: '', start_date: '' },
+
+            get filteredRows() {
+                if (!this.filter.trim()) return this.rows;
+                const q = this.filter.toLowerCase();
+                return this.rows.filter(r =>
+                    (r.client_name ?? '').toLowerCase().includes(q) ||
+                    (r.project_name ?? '').toLowerCase().includes(q) ||
+                    (r.client_priority ?? '').toLowerCase().includes(q) ||
+                    (r.project_status ?? '').toLowerCase().includes(q)
+                );
+            },
+
+            csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+
+            prefillNewProject(clientId) {
+                this.projectDraft.client_id = clientId;
+                this.addingProject = true;
+            },
+
+            async saveClient(row, field, value) {
+                row._saving = true;
+                try {
+                    const payload = {}; payload[field] = value;
+                    const res = await fetch(`/clients/${row.client_id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) throw new Error('save failed');
+                    // Propagate to every row of the same client
+                    this.rows.forEach(r => {
+                        if (r.client_id === row.client_id) r[`client_${field}`] = value;
+                    });
+                } catch (e) { alert(e.message); } finally { row._saving = false; }
+            },
+
+            async saveProject(row, field, value) {
+                if (!row.project_id) return;
+                row._saving = true;
+                try {
+                    const payload = {}; payload[field] = value;
+                    const res = await fetch(`/projects/${row.project_id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) throw new Error('save failed');
+                } catch (e) { alert(e.message); } finally { row._saving = false; }
+            },
+
+            async createClient() {
+                this.error = '';
+                try {
+                    const res = await fetch('/clients', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(this.clientDraft),
+                    });
+                    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                    location.reload();
+                } catch (e) { this.error = e.message; }
+            },
+
+            async createProject() {
+                this.error = '';
+                try {
+                    const payload = Object.fromEntries(Object.entries(this.projectDraft).filter(([,v]) => v !== '' && v !== null));
+                    const res = await fetch('/projects', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify(payload),
+                    });
+                    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                    location.reload();
+                } catch (e) { this.error = e.message; }
+            },
+        };
+    }
+    </script>
+</x-layout>
