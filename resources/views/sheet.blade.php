@@ -182,7 +182,11 @@
             'lod_area_factor'        => 1.0,
             'client_expected_finish' => null,
             'actual_expected_finish' => null,
-            'manual_override_finish' => null,
+            // Ad-hoc has no scheduler / no R override field, but the
+            // model auto-stamps `completed_at` when the assignee flips
+            // employee_status to done — surface that timestamp in the
+            // R column so the sheet reads consistently.
+            'manual_override_finish' => optional($t->completed_at)?->format('Y-m-d H:i'),
             'delay_working_days'     => null,
             'delay_to_task_ratio'    => null,
             'assignee_id'            => $t->assigned_to,
@@ -943,7 +947,17 @@
                 try {
                     const payload = {};
                     payload[field] = row[field];
-                    const url = row.is_subtask ? `/subtasks/${row.id}` : `/tasks/${row.id}`;
+                    // Route the PATCH to the table the row actually belongs
+                    // to. Without this branch, ad-hoc rows used to PATCH
+                    // /tasks/{id}, where the backend then searched
+                    // workflow_tasks for that id and either 404'd or
+                    // matched a different engineer's task — surfacing as
+                    // "Only the assigned engineer can update their task
+                    // status" even when the user was the actual assignee
+                    // of the ad-hoc row.
+                    const url = row.is_subtask ? `/subtasks/${row.id}`
+                              : row.is_extra   ? `/ad-hoc-tasks/${row.id}`
+                              :                  `/tasks/${row.id}`;
                     const res = await fetch(url, {
                         method: 'PATCH',
                         headers: {
@@ -954,10 +968,24 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error(await res.text());
-                    // Subtasks don't participate in the P/Q/S/T chain — the
-                    // optimistic local update is the full story, no refetch
-                    // needed (and /subtasks has no GET endpoint).
+                    // Subtasks share the parent's P/Q/S/T chain — no refetch.
                     if (row.is_subtask) return;
+                    // Ad-hoc rows have no scheduler, but the AdHocTask
+                    // saving hook auto-stamps completed_at when the
+                    // assignee flips employee_status to done (the R-column
+                    // equivalent). Pull the fresh row so the R column
+                    // reflects that timestamp without a page reload.
+                    if (row.is_extra) {
+                        const r = await fetch(`/ad-hoc-tasks/${row.id}`, {headers: {'Accept': 'application/json'}});
+                        if (r.ok) {
+                            const fresh = await r.json();
+                            row.manual_override_finish = fresh.completed_at
+                                ? String(fresh.completed_at).replace('T',' ').slice(0,16)
+                                : null;
+                            if (fresh.status !== undefined) row.status = fresh.status;
+                        }
+                        return;
+                    }
                     // After PATCH, refetch the row to pick up recomputed P/Q/S.
                     // If the refetch fails for any reason, the optimistic local
                     // value is authoritative — never blank out fields just

@@ -202,6 +202,75 @@ test('employee with only ad-hoc tasks still appears in the reports table', funct
 });
 
 // ============================================================
+// Lifecycle auto-timestamping
+// ============================================================
+test('marking employee_status done auto-stamps completed_at + lifecycle status', function () {
+    $eng  = engineerUser();
+    $task = AdHocTask::create([
+        'name' => 'Errand', 'hours' => 2, 'assigned_to' => $eng->id,
+    ]);
+    expect($task->completed_at)->toBeNull();
+    expect($task->status)->toBe('open');
+
+    $this->actingAs($eng)
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['employee_status' => 'done'])
+        ->assertOk();
+
+    $task->refresh();
+    // The auto-stamp is the "R" equivalent for ad-hoc tasks — without it,
+    // an assignee marking themselves done left the row's finish date
+    // blank in /sheet's R column.
+    expect($task->completed_at)->not->toBeNull();
+    expect($task->started_at)->not->toBeNull();   // back-filled by the same hook
+    expect($task->status)->toBe('done');          // lifecycle follows along
+});
+
+test('first flip to employee_status=in_progress auto-stamps started_at', function () {
+    $eng  = engineerUser();
+    $task = AdHocTask::create([
+        'name' => 'WIP', 'hours' => 2, 'assigned_to' => $eng->id,
+    ]);
+    expect($task->started_at)->toBeNull();
+
+    $this->actingAs($eng)
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['employee_status' => 'in_progress'])
+        ->assertOk();
+
+    expect($task->fresh()->started_at)->not->toBeNull();
+});
+
+test('admin un-completing a row clears completed_at', function () {
+    $admin = adminUser();
+    $eng   = engineerUser();
+    $task  = AdHocTask::create([
+        'name' => 'Reopen me', 'hours' => 1, 'assigned_to' => $eng->id,
+        'status' => 'done', 'employee_status' => 'done',
+        'started_at' => now()->subHour(), 'completed_at' => now()->subMinutes(10),
+    ]);
+    expect($task->completed_at)->not->toBeNull();
+
+    $this->actingAs($admin)
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['status' => 'in_progress'])
+        ->assertOk();
+
+    expect($task->fresh()->completed_at)->toBeNull();
+});
+
+test('admin directly setting status=done also stamps completed_at', function () {
+    $admin = adminUser();
+    $eng   = engineerUser();
+    $task  = AdHocTask::create([
+        'name' => 'Marked done by admin', 'hours' => 1, 'assigned_to' => $eng->id,
+    ]);
+
+    $this->actingAs($admin)
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['status' => 'done'])
+        ->assertOk();
+
+    expect($task->fresh()->completed_at)->not->toBeNull();
+});
+
+// ============================================================
 // Routes wired
 // ============================================================
 test('GET /extras renders the page for an authenticated user', function () {

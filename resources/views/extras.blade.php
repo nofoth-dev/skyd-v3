@@ -151,13 +151,33 @@
                             <td class="px-3 py-2 text-right tabular-nums text-violet-700 font-medium">
                                 <span x-text="row.kpi_point !== null ? row.kpi_point.toFixed(2) : '—'"></span>
                             </td>
+                            {{-- Lifecycle status (open / in_progress / done /
+                                 cancelled). Editable inline by admin/PM so
+                                 they can flip a row to "done" without
+                                 opening the full edit modal. Engineers see
+                                 it as a read-only chip — they own
+                                 employee_status, not the lifecycle. --}}
                             <td class="px-3 py-2">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
-                                      :class="row.status === 'done' ? 'bg-emerald-100 text-emerald-700'
-                                            : row.status === 'in_progress' ? 'bg-indigo-100 text-indigo-700'
-                                            : row.status === 'cancelled' ? 'bg-slate-100 text-slate-500'
-                                            : 'bg-amber-100 text-amber-700'"
-                                      x-text="row.status.replace('_',' ')"></span>
+                                @if($canManage)
+                                    <select x-model="row.status" @change="saveStatus(row)"
+                                            class="text-xs border-slate-300 rounded px-2 py-0.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400 focus:outline-none"
+                                            :class="row.status === 'done' ? 'bg-emerald-50 text-emerald-700'
+                                                  : row.status === 'in_progress' ? 'bg-indigo-50 text-indigo-700'
+                                                  : row.status === 'cancelled' ? 'bg-slate-100 text-slate-500'
+                                                  : 'bg-amber-50 text-amber-700'">
+                                        <option value="open">open</option>
+                                        <option value="in_progress">in progress</option>
+                                        <option value="done">done</option>
+                                        <option value="cancelled">cancelled</option>
+                                    </select>
+                                @else
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
+                                          :class="row.status === 'done' ? 'bg-emerald-100 text-emerald-700'
+                                                : row.status === 'in_progress' ? 'bg-indigo-100 text-indigo-700'
+                                                : row.status === 'cancelled' ? 'bg-slate-100 text-slate-500'
+                                                : 'bg-amber-100 text-amber-700'"
+                                          x-text="row.status.replace('_',' ')"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-2">
                                 <template x-if="canEditEmployeeStatus(row)">
@@ -309,6 +329,24 @@
                             body: JSON.stringify({ employee_status: row.employee_status }),
                         });
                         if (!res.ok) throw new Error('save failed');
+                    } catch (e) { alert(e.message); }
+                },
+
+                // Admin/PM inline-edit for the lifecycle status column
+                // (open / in_progress / done / cancelled). Mirrors
+                // saveEmployeeStatus — small focused PATCH that only ships
+                // the changed field.
+                async saveStatus(row) {
+                    try {
+                        const res = await fetch(`/ad-hoc-tasks/${row.id}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                            body: JSON.stringify({ status: row.status }),
+                        });
+                        if (!res.ok) {
+                            const body = await res.json().catch(() => ({}));
+                            throw new Error(body.message || `save failed (HTTP ${res.status})`);
+                        }
                     } catch (e) { alert(e.message); }
                 },
 
