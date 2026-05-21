@@ -629,8 +629,10 @@
                                     @else
                                         {{-- x-show (CSS toggle) not x-if (DOM teardown) so the
                                              @change handler is guaranteed to fire when an
-                                             engineer flips their own row to "Done". --}}
-                                        <select x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status !== 'done'"
+                                             engineer flips their own row to "Done". Hidden when
+                                             the task is `locked` — the workflow hasn't opened it
+                                             yet, so the engineer can't start work. --}}
+                                        <select x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status !== 'done' && row.status !== 'locked'"
                                                 x-model="row.employee_status" @change="save(row, 'employee_status')"
                                                 x-init="$nextTick(() => { $el.value = row.employee_status })"
                                                 :class="{
@@ -642,7 +644,13 @@
                                             <option value="in_progress">In progress</option>
                                             <option value="done">Done</option>
                                         </select>
-                                        <span x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status === 'done'"
+                                        <span x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.status === 'locked'"
+                                              class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+                                              title="Prerequisites must finish before you can start this task.">
+                                            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 11V7a5 5 0 0110 0v4M5 11h14v10H5V11z"/></svg>
+                                            Locked
+                                        </span>
+                                        <span x-show="String(row.assigned_to) === String({{ (int) $me?->id }}) && row.employee_status === 'done' && row.status !== 'locked'"
                                               class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200"
                                               title="You marked this done. Request an edit/redesign to reopen.">
                                             <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
@@ -775,8 +783,10 @@
                                             @else
                                                 {{-- x-show so the @change listener stays bound when
                                                      the engineer flips to "Done" (x-if would tear
-                                                     down the select before @change can fire). --}}
-                                                <select x-show="String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.employee_status !== 'done'"
+                                                     down the select before @change can fire).
+                                                     Locked subtasks can't be touched — the parent
+                                                     task hasn't opened them yet. --}}
+                                                <select x-show="String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.employee_status !== 'done' && sub.status !== 'locked'"
                                                         x-model="sub.employee_status" @change="saveSub(sub, 'employee_status')"
                                                         x-init="$nextTick(() => { $el.value = sub.employee_status })"
                                                         class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
@@ -784,7 +794,13 @@
                                                     <option value="in_progress">In progress</option>
                                                     <option value="done">Done</option>
                                                 </select>
-                                                <span x-show="!(String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.employee_status !== 'done')"
+                                                <span x-show="String(sub.assigned_to) === String({{ (int) $me?->id }}) && sub.status === 'locked'"
+                                                      class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+                                                      title="Parent task hasn't opened yet.">
+                                                    <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 11V7a5 5 0 0110 0v4M5 11h14v10H5V11z"/></svg>
+                                                    Locked
+                                                </span>
+                                                <span x-show="!(String(sub.assigned_to) === String({{ (int) $me?->id }})) || (sub.employee_status === 'done' && sub.status !== 'locked')"
                                                       class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-50 text-slate-500" x-text="sub.employee_status"></span>
                                             @endif
                                         </td>

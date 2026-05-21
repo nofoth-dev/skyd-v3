@@ -104,7 +104,7 @@ class User extends Authenticatable
 
     public function canManageProjects(): bool
     {
-        return $this->hasRole('admin', 'pm', 'business developer');
+        return $this->hasRole('admin', 'pm');
     }
 
     public function canEditTaskBudget(): bool

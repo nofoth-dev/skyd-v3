@@ -2,11 +2,22 @@
     use App\Models\client as ClientModel;
     use App\Models\Project;
     use App\Models\WorkflowTask;
+    use App\Models\WorkflowTemplate;
 
-    // Mirror the controller gates: admin/PM/BD may create projects, only
+    // Mirror the controller gates: admin/PM may create projects, and
     // admin/PM may create clients.
     $canManageProjects = auth()->user()?->canManageProjects() ?? false;
     $canManageClients  = auth()->user()?->hasRole('admin', 'pm') ?? false;
+
+    // Templates are required at project creation (the backend now rejects
+    // blank workflows). Loaded here so the inline "+ Project" form can
+    // surface them as a required dropdown.
+    $templateOptions = WorkflowTemplate::where('is_active', true)
+        ->withCount('tasks')
+        ->orderBy('name')
+        ->get()
+        ->map(fn ($t) => ['id' => $t->id, 'name' => $t->name, 'tasks_count' => $t->tasks_count])
+        ->values();
 
     // One row per project; if a client has no projects, one row with empty project fields.
     $clients = ClientModel::with(['projects.workflow.tasks'])->orderBy('name')->get();
@@ -76,7 +87,7 @@
 
 <x-layout heading="CRM" subheading="Client × Project × Workflow · {{ $rows->count() }} rows · one row per project">
 
-    <div x-data="crmGrid({{ Js::from($rows) }}, {{ Js::from($clientOptions) }})" class="space-y-5">
+    <div x-data="crmGrid({{ Js::from($rows) }}, {{ Js::from($clientOptions) }}, {{ Js::from($templateOptions) }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="Master view"
@@ -102,61 +113,142 @@
             </div>
         </x-page-hero>
 
-        {{-- New client form --}}
+        {{-- New client form. Every field gets an explicit label above the
+             control (not just a placeholder) so the form is readable when
+             the user has typed something into it and the placeholder is
+             gone, and so screen readers announce each field. --}}
         <div x-show="addingClient" x-cloak x-transition
-             class="bg-white border-2 border-dashed border-slate-300 rounded-xl p-4 shadow-sm">
-            <div class="grid grid-cols-1 md:grid-cols-5 gap-2">
-                <input x-model="clientDraft.name"     placeholder="Name *"          class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <input x-model="clientDraft.email"    placeholder="Email"           class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <input x-model="clientDraft.phone"    placeholder="Phone"           class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <input x-model="clientDraft.address"  placeholder="Address"         class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <select x-model="clientDraft.priority" class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                    <option value="standard">standard</option>
-                    <option value="priority">priority</option>
-                    <option value="critical">critical</option>
-                </select>
+             class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div class="mb-4">
+                <h3 class="text-sm font-semibold tracking-tight text-slate-800">New client</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Required fields are marked with <span class="text-rose-500">*</span>.</p>
             </div>
-            <div class="mt-3 flex items-center gap-2 justify-end">
-                <button @click="addingClient = false" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Name <span class="text-rose-500">*</span></span>
+                    <input x-model="clientDraft.name" placeholder="e.g. Acme Holdings"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Email</span>
+                    <input type="email" x-model="clientDraft.email" placeholder="ops@example.com"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Phone</span>
+                    <input x-model="clientDraft.phone" placeholder="+20 100 …"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Address</span>
+                    <input x-model="clientDraft.address" placeholder="City / region"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Priority</span>
+                    <select x-model="clientDraft.priority"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
+                        <option value="standard">standard</option>
+                        <option value="priority">priority</option>
+                        <option value="critical">critical</option>
+                    </select>
+                </label>
+            </div>
+            <div class="mt-4 flex items-center gap-2 justify-end">
+                <button @click="addingClient = false" class="text-sm text-slate-500 hover:text-slate-700 px-4 py-2">Cancel</button>
                 <button @click="createClient()" :disabled="!clientDraft.name"
-                        class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+                        class="text-sm font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-4 py-2 transition">
                     Save client
                 </button>
             </div>
             <div x-show="error" x-text="error" class="mt-2 text-xs text-rose-600"></div>
         </div>
 
-        {{-- New project form --}}
+        {{-- New project form. Mirrors the new-client form's labelling for
+             consistency: label-above-control, required-marker on Project /
+             Client / Template, placeholders as hints only. --}}
         <div x-show="addingProject" x-cloak x-transition
-             class="bg-white border-2 border-dashed border-sky-300 rounded-xl p-4 shadow-sm">
-            <div class="grid grid-cols-1 md:grid-cols-6 gap-2">
-                <select x-model="projectDraft.client_id" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
-                    <option value="">— Choose client *</option>
-                    <template x-for="c in clientOptions" :key="c.id">
-                        <option :value="c.id" x-text="c.name"></option>
-                    </template>
-                </select>
-                <input x-model="projectDraft.name" placeholder="Project name *" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
-                <select x-model="projectDraft.lod" class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                    <option value="200">LOD 200</option>
-                    <option value="300">LOD 300</option>
-                    <option value="400">LOD 400</option>
-                </select>
-                <input type="number" x-model.number="projectDraft.area" placeholder="Area" min="0" class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <input type="date" x-model="projectDraft.sign_date"  placeholder="Sign date"  class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <input type="date" x-model="projectDraft.start_date" placeholder="Start date" class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                <select x-model="projectDraft.status" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
-                    <option value="in_progress">in progress</option>
-                    <option value="issues">issues</option>
-                    <option value="done">done</option>
-                    <option value="declined">declined</option>
-                    <option value="hold">hold</option>
-                </select>
+             class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+            <div class="mb-4">
+                <h3 class="text-sm font-semibold tracking-tight text-slate-800">New project</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Required fields are marked with <span class="text-rose-500">*</span>. Workflow template is mandatory — blank workflows aren't supported.</p>
             </div>
-            <div class="mt-3 flex items-center gap-2 justify-end">
-                <button @click="addingProject = false" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
-                <button @click="createProject()" :disabled="!projectDraft.client_id || !projectDraft.name"
-                        class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+            <div class="grid grid-cols-1 md:grid-cols-6 gap-3">
+                <label class="block md:col-span-2">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Client <span class="text-rose-500">*</span></span>
+                    <select x-model="projectDraft.client_id"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                        <option value="">— pick a client —</option>
+                        <template x-for="c in clientOptions" :key="c.id">
+                            <option :value="c.id" x-text="c.name"></option>
+                        </template>
+                    </select>
+                </label>
+                <label class="block md:col-span-2">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Project name <span class="text-rose-500">*</span></span>
+                    <input x-model="projectDraft.name" placeholder="e.g. Acme HQ — Tower A"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1" title="Level of detail">LOD</span>
+                    <select x-model="projectDraft.lod"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                        <option value="200">LOD 200</option>
+                        <option value="300">LOD 300</option>
+                        <option value="400">LOD 400</option>
+                    </select>
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1" title="Built-up area in m². Use -1 for advisory projects (set via DB).">Area (m²)</span>
+                    <input type="number" min="1" x-model.number="projectDraft.area"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 text-right tabular-nums focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Sign date</span>
+                    <input type="date" x-model="projectDraft.sign_date"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Start date</span>
+                    <input type="date" x-model="projectDraft.start_date"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                </label>
+                <label class="block md:col-span-2">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Status</span>
+                    <select x-model="projectDraft.status"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                        <option value="in_progress">in progress</option>
+                        <option value="issues">issues</option>
+                        <option value="done">done</option>
+                        <option value="declined">declined</option>
+                        <option value="hold">hold</option>
+                    </select>
+                </label>
+                <label class="block md:col-span-2">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">
+                        Workflow template <span class="text-rose-500">*</span>
+                    </span>
+                    <select x-model.number="projectDraft.template_id"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                        <option :value="null">— pick a template —</option>
+                        <template x-for="t in templateOptions" :key="t.id">
+                            <option :value="t.id" x-text="`${t.name} (${t.tasks_count} tasks)`"></option>
+                        </template>
+                    </select>
+                </label>
+            </div>
+            <template x-if="templateOptions.length === 0">
+                <div class="mt-3 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    No workflow templates exist. Create one on the
+                    <a class="underline" href="{{ route('templates.page') }}">Templates page</a>
+                    before adding projects.
+                </div>
+            </template>
+            <div class="mt-4 flex items-center gap-2 justify-end">
+                <button @click="addingProject = false" class="text-sm text-slate-500 hover:text-slate-700 px-4 py-2">Cancel</button>
+                <button @click="createProject()" :disabled="!projectDraft.client_id || !projectDraft.name || !projectDraft.template_id"
+                        class="text-sm font-medium text-white bg-sky-500 hover:bg-sky-600 disabled:opacity-50 rounded-lg px-4 py-2 transition"
+                        :title="!projectDraft.template_id ? 'Pick a workflow template' : ''">
                     Save project
                 </button>
             </div>
@@ -195,33 +287,53 @@
                                 :class="row._saving && 'opacity-60'">
                                 <td class="px-2 py-1.5 text-slate-400 tabular-nums" x-text="row.i"></td>
 
-                                {{-- Client cells (editable) --}}
+                                {{-- Client cells (editable for admin/PM, read-only otherwise) --}}
                                 <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    @if($canManageClients)
                                     <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-32 font-medium focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                            x-model="row.client_name" @change="saveClient(row, 'name', row.client_name)">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 font-medium" x-text="row.client_name"></span>
+                                    @endif
                                 </td>
                                 <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    @if($canManageClients)
                                     <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-40 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                            x-model="row.client_email" @change="saveClient(row, 'email', row.client_email)">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.client_email"></span>
+                                    @endif
                                 </td>
                                 <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    @if($canManageClients)
                                     <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-28 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                            x-model="row.client_phone" @change="saveClient(row, 'phone', row.client_phone)">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.client_phone"></span>
+                                    @endif
                                 </td>
                                 <td class="px-2 py-1.5 bg-indigo-50/20">
+                                    @if($canManageClients)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                             x-model="row.client_priority" @change="saveClient(row, 'priority', row.client_priority)">
                                         <option>standard</option>
                                         <option>priority</option>
                                         <option>critical</option>
                                     </select>
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 capitalize" x-text="row.client_priority"></span>
+                                    @endif
                                 </td>
 
-                                {{-- Project cells (editable if project_id; otherwise placeholder) --}}
+                                {{-- Project cells (editable if project_id and user is admin/PM; otherwise placeholder/text) --}}
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
                                         <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-40 font-medium focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                x-model="row.project_name" @change="saveProject(row, 'name', row.project_name)">
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1 font-medium" x-text="row.project_name"></span>
+                                        @endif
                                     </td>
                                 </template>
                                 <template x-if="!row.project_id">
@@ -239,19 +351,27 @@
 
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
                                         <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                 x-model="row.project_status" @change="saveProject(row, 'status', row.project_status)">
                                             <option value="in_progress">in_progress</option>
                                             <option>issues</option><option>done</option><option>declined</option><option>hold</option>
                                         </select>
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1" x-text="row.project_status?.replace('_',' ')"></span>
+                                        @endif
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
                                         <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                 x-model="row.lod" @change="saveProject(row, 'lod', row.lod)">
                                             <option>200</option><option>300</option><option>400</option>
                                         </select>
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1" x-text="row.lod"></span>
+                                        @endif
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
@@ -260,21 +380,33 @@
                                             <span class="text-slate-400 italic text-xs">—</span>
                                         </template>
                                         <template x-if="row.area !== -1">
+                                            @if($canManageProjects)
                                             <input type="number" min="1" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                    x-model.number="row.area" @change="saveProject(row, 'area', row.area)">
+                                            @else
+                                            <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.area"></span>
+                                            @endif
                                         </template>
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
                                         <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                x-model="row.sign_date" @change="saveProject(row, 'sign_date', row.sign_date)">
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.sign_date || '—'"></span>
+                                        @endif
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
                                         <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                                x-model="row.start_date" @change="saveProject(row, 'start_date', row.start_date)">
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.start_date || '—'"></span>
+                                        @endif
                                     </td>
                                 </template>
 
@@ -342,16 +474,19 @@
     </div>
 
     <script>
-    function crmGrid(initialRows, clientOptions) {
+    function crmGrid(initialRows, clientOptions, templateOptions) {
         return {
             rows: initialRows.map(r => ({ ...r, _saving: false })),
             clientOptions,
+            templateOptions,
             filter: '',
             addingClient: false,
             addingProject: false,
             error: '',
             clientDraft: { name: '', email: '', phone: '', address: '', priority: 'standard' },
-            projectDraft: { client_id: '', name: '', status: 'in_progress', lod: '400', area: 400, sign_date: '', start_date: '' },
+            // template_id is required at create time — initialized to null
+            // so the Save button stays disabled until the user picks one.
+            projectDraft: { client_id: '', name: '', status: 'in_progress', lod: '400', area: 400, sign_date: '', start_date: '', template_id: null },
 
             get filteredRows() {
                 if (!this.filter.trim()) return this.rows;

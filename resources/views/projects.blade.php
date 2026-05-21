@@ -3,7 +3,7 @@
     use App\Models\Project;
     use App\Models\WorkflowTemplate;
 
-    // Mirrors ProjectController::authorizeManager — admin / PM / business developer.
+    // Mirrors ProjectController::authorizeManager — admin / PM only.
     $canManageProjects = auth()->user()?->canManageProjects() ?? false;
 
     $clients = ClientModel::orderBy('name')->get(['id', 'name'])->map(fn ($c) => [
@@ -40,7 +40,7 @@
     });
 @endphp
 
-<x-layout heading="Projects" subheading="{{ $rows->count() }} total · click any cell to edit · click row to open">
+<x-layout heading="Projects" subheading="{{ $rows->count() }} total{{ $canManageProjects ? ' · click any cell to edit' : ' · read-only' }} · click row to open">
 
     <div x-data="projectsGrid({{ Js::from($rows) }}, {{ Js::from($clients) }}, {{ Js::from($templates) }})" class="space-y-5">
 
@@ -149,35 +149,33 @@
                         </div>
                     </section>
 
-                    {{-- Section: Workflow template --}}
+                    {{-- Section: Workflow template
+                         A project must launch with a template applied — blank
+                         workflows used to leave projects in a half-set-up state
+                         (status forced to "hold", no tasks, "Start workflow"
+                         clicked on an empty workflow). Templates are the only
+                         supported entry point for new work, so the "No template"
+                         option was removed. --}}
                     <section>
                         <div class="flex items-center justify-between mb-3">
                             <div>
-                                <div class="text-[11px] uppercase tracking-widest text-slate-400 font-medium">Workflow</div>
-                                <p class="text-xs text-slate-500">Apply a template now so tasks auto-start, or leave blank to set up manually later.</p>
+                                <div class="text-[11px] uppercase tracking-widest text-slate-400 font-medium">Workflow template <span class="text-rose-500">*</span></div>
+                                <p class="text-xs text-slate-500">Required — pick the template whose tasks should populate this project's workflow.</p>
                             </div>
                         </div>
+
+                        {{-- Empty-templates fallback: if an org hasn't created any
+                             templates yet, project creation simply isn't usable.
+                             Surface that explicitly so the user knows where to go. --}}
+                        <template x-if="templates.length === 0">
+                            <div class="text-xs text-slate-500 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                                No workflow templates exist. Create one on the
+                                <a class="underline text-amber-700" href="{{ route('templates.page') }}">Templates page</a>
+                                first, then come back to create projects.
+                            </div>
+                        </template>
+
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-
-                            {{-- None card --}}
-                            <button @click.prevent="draft.template_id = null"
-                                    type="button"
-                                    class="relative text-left p-4 rounded-xl border-2 transition group"
-                                    :class="draft.template_id === null
-                                              ? 'border-indigo-500 bg-indigo-50/50'
-                                              : 'border-slate-200 hover:border-slate-300'">
-                                <div class="flex items-center gap-2 mb-1">
-                                    <div class="h-8 w-8 rounded-lg bg-slate-100 flex items-center justify-center">
-                                        <svg class="h-4 w-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
-                                    </div>
-                                    <span class="font-medium text-sm">No template</span>
-                                </div>
-                                <p class="text-[11px] text-slate-500 leading-snug">Create a blank project; add the workflow later.</p>
-                                <template x-if="draft.template_id === null">
-                                    <span class="absolute top-2 right-2 h-2 w-2 rounded-full bg-indigo-500"></span>
-                                </template>
-                            </button>
-
                             {{-- Template cards --}}
                             <template x-for="t in templates" :key="t.id">
                                 <button @click.prevent="draft.template_id = t.id"
@@ -213,8 +211,9 @@
                 {{-- Modal footer --}}
                 <div class="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2 bg-slate-50/50">
                     <button @click="cancel()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-2">Cancel</button>
-                    <button @click="create()" :disabled="!draft.name || !draft.client_id || saving"
-                            class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:scale-[1.02] disabled:opacity-50 disabled:hover:scale-100 rounded-xl px-5 py-2 shadow-lg shadow-violet-500/20 transition">
+                    <button @click="create()" :disabled="!draft.name || !draft.client_id || !draft.template_id || saving"
+                            class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:scale-[1.02] disabled:opacity-50 disabled:hover:scale-100 rounded-xl px-5 py-2 shadow-lg shadow-violet-500/20 transition"
+                            :title="!draft.template_id ? 'Pick a workflow template above' : ''">
                         <span x-show="!saving">Create project</span>
                         <span x-show="saving" x-cloak>Creating…</span>
                     </button>
@@ -243,10 +242,15 @@
                         <template x-for="row in rows" :key="row.id">
                             <tr class="border-t border-slate-100 hover:bg-slate-50/60" :class="row._saving && 'opacity-60'">
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                            x-model="row.name" @change="save(row, 'name')">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 font-medium" x-text="row.name"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                             x-model="row.client_id"
                                             x-init="$nextTick(() => { $el.value = row.client_id })"
@@ -255,8 +259,12 @@
                                             <option :value="c.id" x-text="c.name"></option>
                                         </template>
                                     </select>
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.client"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                             x-model="row.status" @change="save(row, 'status')">
                                         <option value="in_progress">in progress</option>
@@ -265,12 +273,19 @@
                                         <option>declined</option>
                                         <option>hold</option>
                                     </select>
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.status?.replace('_',' ')"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                             x-model="row.lod" @change="save(row, 'lod')">
                                         <option>200</option><option>300</option><option>400</option>
                                     </select>
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.lod"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5 text-right">
                                     {{-- -1 is the "doesn't apply" sentinel for consultancy/advisory rows;
@@ -281,18 +296,30 @@
                                         <span class="text-slate-400 italic">—</span>
                                     </template>
                                     <template x-if="row.area !== -1">
+                                        @if($canManageProjects)
                                         <input type="number" min="1"
                                                class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                                x-model.number="row.area" @change="save(row, 'area')">
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.area"></span>
+                                        @endif
                                     </template>
                                 </td>
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                            x-model="row.sign_date" @change="save(row, 'sign_date')">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.sign_date || '—'"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                            x-model="row.start_date" @change="save(row, 'start_date')">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.start_date || '—'"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
                                     <template x-if="!row.has_workflow">

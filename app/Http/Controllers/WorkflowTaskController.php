@@ -75,6 +75,12 @@ class WorkflowTaskController extends Controller
             if (! $isAssignee) {
                 throw new AuthorizationException('Only the assigned engineer can update their task status.');
             }
+            // Locked tasks haven't been opened by the workflow yet (prereqs not
+            // done). Engineers can't start work on them — admin/PM must unblock
+            // the chain first.
+            if ($task->status === 'locked') {
+                throw new AuthorizationException('This task is locked until its prerequisites are done.');
+            }
             // Once an engineer has marked the task "done", they can't change it
             // back themselves — only an approved case-change request (edit /
             // redesign) re-opens the task. This prevents silent reopening of

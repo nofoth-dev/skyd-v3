@@ -15,7 +15,7 @@
     ]);
 @endphp
 
-<x-layout heading="Clients" subheading="{{ $clients->count() }} total · click any cell to edit">
+<x-layout heading="Clients" subheading="{{ $clients->count() }} total{{ $canManageClients ? ' · click any cell to edit' : ' · read-only' }}">
 
     <div x-data="clientsGrid({{ Js::from($clients) }})" class="space-y-5">
 
@@ -75,28 +75,48 @@
                     <template x-for="row in rows" :key="row.id">
                         <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
                             <td class="px-3 py-1.5">
+                                @if($canManageClients)
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                        x-model="row.name" @change="save(row, 'name')">
+                                @else
+                                <span class="px-1 py-0.5 -mx-1" x-text="row.name"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5">
+                                @if($canManageClients)
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                        x-model="row.email" @change="save(row, 'email')">
+                                @else
+                                <span class="px-1 py-0.5 -mx-1" x-text="row.email"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5">
+                                @if($canManageClients)
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                        x-model="row.phone" @change="save(row, 'phone')">
+                                @else
+                                <span class="px-1 py-0.5 -mx-1" x-text="row.phone"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5">
+                                @if($canManageClients)
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                        x-model="row.address" @change="save(row, 'address')">
+                                @else
+                                <span class="px-1 py-0.5 -mx-1" x-text="row.address"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5">
+                                @if($canManageClients)
                                 <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                         x-model="row.priority" @change="save(row, 'priority')">
                                     <option>standard</option>
                                     <option>priority</option>
                                     <option>critical</option>
                                 </select>
+                                @else
+                                <span class="px-1 py-0.5 -mx-1 capitalize" x-text="row.priority"></span>
+                                @endif
                             </td>
                             <td class="px-3 py-1.5 text-right tabular-nums text-slate-500" x-text="row.projects_count"></td>
                             <td class="px-3 py-1.5 text-right">
@@ -109,7 +129,13 @@
                         </tr>
                     </template>
                     <tr x-show="rows.length === 0">
-                        <td colspan="7" class="py-12 text-center text-slate-400">No clients yet — click <strong>+ New Client</strong>.</td>
+                        <td colspan="7" class="py-12 text-center text-slate-400">
+                            @if($canManageClients)
+                                No clients yet — click <strong>+ New Client</strong>.
+                            @else
+                                No clients yet.
+                            @endif
+                        </td>
                     </tr>
                 </tbody>
             </table>

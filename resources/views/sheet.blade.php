@@ -404,12 +404,16 @@
                             </td>
 
                             {{-- My status: editable by the assignee. Once "done", the engineer is
-                                 locked out — only an approved case-change reopens the row.
+                                 locked out — only an approved case-change reopens the row. The
+                                 dropdown is also hidden when the task row is `locked` (workflow
+                                 hasn't opened it yet) — admin/PM can still edit via the project
+                                 detail page.
                                  x-show (CSS toggle) instead of x-if (DOM teardown) so the @change
                                  handler is guaranteed to fire when the user picks Done — x-if's
                                  DOM removal can race the change-event listener. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30">
-                                <select x-show="row.employee_status !== 'done'"
+                                @php $managerSheet = $canEditCaseDirectly ? 'true' : 'false'; @endphp
+                                <select x-show="row.employee_status !== 'done' && (row.status !== 'locked' || {{ $managerSheet }})"
                                         x-model="row.employee_status" @change="save(row, 'employee_status')"
                                         x-init="$nextTick(() => { $el.value = row.employee_status })"
                                         :class="{
@@ -421,7 +425,13 @@
                                     <option value="in_progress">In progress</option>
                                     <option value="done">Done</option>
                                 </select>
-                                <span x-show="row.employee_status === 'done'"
+                                <span x-show="row.status === 'locked' && !{{ $managerSheet }}"
+                                      class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 ring-1 ring-slate-200"
+                                      title="Prerequisites must finish before you can start this task.">
+                                    <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 11V7a5 5 0 0110 0v4M5 11h14v10H5V11z"/></svg>
+                                    Locked
+                                </span>
+                                <span x-show="row.employee_status === 'done' && row.status !== 'locked'"
                                       class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200"
                                       title="You marked this done. Request an edit/redesign to reopen.">
                                     <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>

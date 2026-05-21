@@ -82,6 +82,9 @@ class SubtaskController extends Controller
             if (! $isAssignee) {
                 throw new AuthorizationException('Only the assigned engineer can update their subtask status.');
             }
+            if ($subtask->status === 'locked') {
+                throw new AuthorizationException('This subtask is locked until the parent task is open.');
+            }
             if ($subtask->employee_status === 'done') {
                 throw new AuthorizationException('Subtask is marked done. Ask admin/PM to reopen it.');
             }

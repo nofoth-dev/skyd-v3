@@ -48,21 +48,24 @@ class ProjectController extends Controller
                 }
             }],
             'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
-            'template_id' => ['nullable', 'exists:workflow_templates,id'],
+            // Template is required at project creation now: blank-workflow
+            // projects historically landed in a half-set-up "hold" state
+            // with no tasks. Force callers to commit to a template up
+            // front so the project lands with a workable workflow on day 1.
+            'template_id' => ['required', 'exists:workflow_templates,id'],
         ]);
 
-        $templateId       = $data['template_id'] ?? null;
+        $templateId       = $data['template_id'];
         $requestedStatus  = $data['status'] ?? null;
         unset($data['template_id']);
 
         $project = Project::create($data);
 
-        // Optional: apply a workflow template right after creation.
-        // The template's applyToProject() auto-starts the workflow and opens the first task.
-        if ($templateId) {
-            $template = WorkflowTemplate::find($templateId);
-            $template?->applyToProject($project);
-        }
+        // Required template — applyToProject() creates the workflow,
+        // clones the template's tasks, then auto-starts so the project's
+        // first task is open immediately after creation.
+        $template = WorkflowTemplate::findOrFail($templateId);
+        $template->applyToProject($project);
 
         $project->refresh();
 
