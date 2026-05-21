@@ -367,23 +367,30 @@
                 </thead>
                 <tbody x-init="initSortable($el, group)">
                     <template x-for="(row, idx) in group.rows" :key="row.row_key">
+                        {{-- Only main workflow-task rows carry queue_order. Subtask rows
+                             share their parent's chain, and ad-hoc (extra) rows live in
+                             a different table entirely — both must be excluded from drag
+                             so /tasks/reorder isn't fed ids that don't exist in
+                             workflow_tasks. --}}
                         <tr class="border-b border-slate-100 transition-colors"
-                            :data-task-id="row.is_subtask ? '' : row.id"
+                            :data-task-id="(row.is_subtask || row.is_extra) ? '' : row.id"
                             :data-subtask="row.is_subtask ? 'true' : 'false'"
-                            :draggable="(canReorder && !row.is_subtask) ? 'true' : 'false'"
+                            :draggable="(canReorder && !row.is_subtask && !row.is_extra) ? 'true' : 'false'"
                             :class="[
                                 row._saving && 'opacity-60',
                                 row.is_subtask
                                     ? 'bg-indigo-50/25 hover:bg-indigo-50/50 border-l-2 border-l-indigo-300'
-                                    : (idx % 2 === 1 ? 'bg-slate-50/40 hover:bg-slate-100/60' : 'hover:bg-slate-50/60'),
+                                    : (row.is_extra
+                                        ? 'bg-rose-50/25 hover:bg-rose-50/50 border-l-2 border-l-rose-300'
+                                        : (idx % 2 === 1 ? 'bg-slate-50/40 hover:bg-slate-100/60' : 'hover:bg-slate-50/60')),
                             ]">
                             @if($canReorder)
                                 <td class="px-1 py-1.5 text-center select-none"
-                                    :class="row.is_subtask
+                                    :class="(row.is_subtask || row.is_extra)
                                         ? 'text-slate-200'
                                         : 'cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-600 drag-handle'"
-                                    :title="row.is_subtask ? '' : 'Drag to reorder'">
-                                    <svg x-show="!row.is_subtask" class="h-3.5 w-3.5 inline-block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                                    :title="(row.is_subtask || row.is_extra) ? '' : 'Drag to reorder'">
+                                    <svg x-show="!row.is_subtask && !row.is_extra" class="h-3.5 w-3.5 inline-block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
                                 </td>
                             @endif
                             <td class="px-2 py-1.5 text-slate-400 tabular-nums" x-text="idx + 1"></td>
@@ -695,21 +702,17 @@
                 return sign + Math.round(value * 100) + '%';
             },
 
-            // S column (delay_working_days) is in *days*. The sheet historically
-            // rendered "1 day = 100%" which is intuitive for small slippage but
-            // breaks visually for chronic delays (45 days → +4500%, unreadable).
-            // Switch to a "+45d" presentation once we cross 5 working days so
-            // the cell stays scannable at any scale.
+            // S column (delay_working_days) is in *days* with the convention
+            // "1 working day = 100%" inherited from the master sheet. Always
+            // render as % so the column reads consistently regardless of how
+            // large the delay grows — chronic overruns become big numbers
+            // (+4500%) on purpose; the cell tooltip still shows the raw day
+            // count for context.
             formatDelayDays(value) {
                 if (value === null || value === undefined || isNaN(value)) return '—';
                 const v    = Number(value);
-                const sign = v > 0 ? '+' : (v < 0 ? '' : ''); // negatives carry their own '-'
-                if (Math.abs(v) <= 5) {
-                    return sign + Math.round(v * 100) + '%';
-                }
-                // Round half-day granularity for legibility.
-                const days = Math.round(v * 10) / 10;
-                return sign + days + 'd';
+                const sign = v > 0 ? '+' : '';
+                return sign + Math.round(v * 100) + '%';
             },
 
             // Native HTML5 drag-and-drop, wired through event delegation on the
@@ -778,11 +781,16 @@
                 const assigneeId = moved.assignee_id;
                 if (!assigneeId) return;
                 // Rebuild the per-assignee task list from the new master order.
-                // Subtask rows live in the same table for visibility but they
-                // don't carry queue_order — /tasks/reorder only knows about
-                // workflow_tasks ids, so exclude subtasks from the payload.
+                // /tasks/reorder validates ids against the workflow_tasks
+                // table, so we must exclude both:
+                //   - subtask rows (their ids belong to the subtasks table)
+                //   - ad-hoc / extra rows (their ids belong to ad_hoc_tasks)
+                // Sending those ids triggered "One or more tasks do not
+                // belong to this assignee" because the IDs coincidentally
+                // matched workflow_tasks rows owned by someone else (or
+                // didn't exist there at all).
                 const taskIds = this.rows
-                    .filter(r => r.assignee_id === assigneeId && !r.is_subtask)
+                    .filter(r => r.assignee_id === assigneeId && !r.is_subtask && !r.is_extra)
                     .map(r => r.id);
 
                 try {

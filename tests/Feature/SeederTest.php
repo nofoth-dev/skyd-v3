@@ -36,12 +36,26 @@ beforeEach(function () {
     ]);
 });
 
-test('users seed lands all 7 roles', function () {
-    expect(User::count())->toBe(7);
+test('users seed lands the full 10-person roster', function () {
+    // Updated 2026-05-20: roster expanded with Mahmoud / Sirine / Rayan
+    // engineers, and the original Sara/Khaled/Omar/Yara renamed.
+    expect(User::count())->toBe(10);
     expect(User::pluck('email')->sort()->values()->all())->toEqual([
-        'amar@skyd.om', 'eman@skyd.om', 'khaled@skyd.om',
-        'layla@skyd.om', 'omar@skyd.om', 'sara@skyd.om', 'yara@skyd.om',
+        'abd.al.haleem@skyd.om', 'al.azhar@skyd.om', 'amar@skyd.om',
+        'eman@skyd.om', 'khadija@skyd.om', 'layla@skyd.om',
+        'mahmoud@skyd.om', 'nawar@skyd.om', 'rayan@skyd.om', 'sirine@skyd.om',
     ]);
+});
+
+test('Nawar holds both PM (primary) and engineer (secondary) roles', function () {
+    $nawar = User::where('email', 'nawar@skyd.om')->first();
+    expect($nawar)->not->toBeNull();
+    expect($nawar->role)->toBe('pm');
+    expect($nawar->secondaryRoles()->pluck('role')->all())->toEqual(['engineer']);
+});
+
+test('Nawar only exists once (duplicate seed entry was removed)', function () {
+    expect(User::where('email', 'nawar@skyd.om')->count())->toBe(1);
 });
 
 test('every TSR seed wires up its eligibility list (no silent empties)', function () {
@@ -118,7 +132,7 @@ test('Acme Advisory Retainer KPI uses area=-1 sentinel branch', function () {
     // Wire up a workflow task on that project so the calculation actually fires.
     $project = Project::where('name', 'Acme Advisory Retainer')->first();
     $tsr     = Tsr::where('name', 'PM Oversight')->first(); // baseline 8h
-    $user    = User::where('email', 'sara@skyd.om')->first();
+    $user    = User::where('email', 'nawar@skyd.om')->first();  // Nawar PM
 
     // The advisory project is seeded without a workflow — create one ad-hoc
     // so we can test the KPI branch.

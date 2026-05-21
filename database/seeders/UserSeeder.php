@@ -18,14 +18,23 @@ class UserSeeder extends Seeder
         // resolve correctly — previously the mixed-case + `.local` keys
         // they referenced silently returned null, leaving every TSR
         // ineligible and every seeded task unassigned.
+        // Nawar holds PM as primary + engineer as secondary, so a single
+        // user row covers both hats — they show up in PM-only views
+        // (Approvals, Reports) AND in the engineer TSR eligibility picker.
+        // The earlier draft had a duplicate `nawar@skyd.om` row with
+        // role=engineer that silently overwrote the PM row via
+        // updateOrCreate(['email' => ...]); that duplicate is removed here.
         $users = [
-            ['name' => 'Amar Admin',       'email' => 'amar@skyd.om',   'role' => 'admin',              'extra' => []],
-            ['name' => 'Sara PM',          'email' => 'sara@skyd.om',   'role' => 'pm',                 'extra' => ['engineer']],
-            ['name' => 'Eman Engineer',    'email' => 'eman@skyd.om',   'role' => 'engineer',           'extra' => []],
-            ['name' => 'Khaled Engineer',  'email' => 'khaled@skyd.om', 'role' => 'engineer',           'extra' => []],
-            ['name' => 'Layla Freelancer', 'email' => 'layla@skyd.om',  'role' => 'freelancer',         'extra' => []],
-            ['name' => 'Omar Finance',     'email' => 'omar@skyd.om',   'role' => 'finance',            'extra' => []],
-            ['name' => 'Yara BizDev',      'email' => 'yara@skyd.om',   'role' => 'business developer', 'extra' => []],
+            ['name' => 'Amar Admin',             'email' => 'amar@skyd.om',           'role' => 'admin',              'extra' => []],
+            ['name' => 'Nawar PM',               'email' => 'nawar@skyd.om',          'role' => 'pm',                 'extra' => ['engineer']],
+            ['name' => 'Mahmoud Engineer',       'email' => 'mahmoud@skyd.om',        'role' => 'engineer',           'extra' => []],
+            ['name' => 'Eman Engineer',          'email' => 'eman@skyd.om',           'role' => 'engineer',           'extra' => []],
+            ['name' => 'Khadija Engineer',       'email' => 'khadija@skyd.om',        'role' => 'engineer',           'extra' => []],
+            ['name' => 'Sirine Engineer',        'email' => 'sirine@skyd.om',         'role' => 'engineer',           'extra' => []],
+            ['name' => 'Rayan Engineer',         'email' => 'rayan@skyd.om',          'role' => 'engineer',           'extra' => []],
+            ['name' => 'Layla Freelancer',       'email' => 'layla@skyd.om',          'role' => 'freelancer',         'extra' => []],
+            ['name' => 'Abd al haleem Finance',  'email' => 'abd.al.haleem@skyd.om',  'role' => 'finance',            'extra' => []],
+            ['name' => 'Al azhar',               'email' => 'al.azhar@skyd.om',       'role' => 'business developer', 'extra' => []],
         ];
 
         foreach ($users as $u) {

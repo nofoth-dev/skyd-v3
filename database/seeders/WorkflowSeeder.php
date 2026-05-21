@@ -20,12 +20,15 @@ class WorkflowSeeder extends Seeder
 
         // Email keys must match UserSeeder exactly — these are array lookups,
         // not SQL queries, so case + domain mismatches silently return null
-        // and every seeded task ends up unassigned.
+        // and every seeded task ends up unassigned. Roster as of 2026-05-20:
+        //   khaled → khadija   (engineer rename)
+        //   sara   → nawar     (PM rename — Nawar also holds engineer secondary)
+        //   omar   → abd.al.haleem  (finance rename)
         $eman    = $users->get('eman@skyd.om');
-        $khaled  = $users->get('khaled@skyd.om');
+        $khaled  = $users->get('khadija@skyd.om');   // was khaled@skyd.om
         $layla   = $users->get('layla@skyd.om');
-        $pm      = $users->get('sara@skyd.om');
-        $omar    = $users->get('omar@skyd.om');
+        $pm      = $users->get('nawar@skyd.om');     // was sara@skyd.om
+        $omar    = $users->get('abd.al.haleem@skyd.om'); // was omar@skyd.om
 
         foreach (Project::all() as $project) {
             $existing = Workflow::where('project_id', $project->id)->first();
