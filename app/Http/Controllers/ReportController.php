@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AdHocTask;
 use App\Models\Tsr;
 use App\Models\User;
 use App\Models\WorkflowTask;
@@ -45,8 +46,20 @@ class ReportController extends Controller
             ->with(['tsr:id,name,expect_hours,method', 'workflow.project:id,area'])
             ->get();
 
+        // Ad-hoc tasks live outside the workflow pipeline but still count
+        // toward the employee's KPI (the user explicitly wanted internal
+        // errands / R&D spikes / leave logging to land in the same total).
+        // Grouped here so the per-user roll-up below can fold them in.
+        $extrasByUser = AdHocTask::query()
+            ->whereNotNull('assigned_to')
+            ->get()
+            ->groupBy('assigned_to');
+
         $byUser = $tasks->groupBy('assigned_to');
-        $userIds = $byUser->keys()->all();
+        $userIds = array_unique(array_merge(
+            $byUser->keys()->all(),
+            $extrasByUser->keys()->all(),
+        ));
 
         $users = User::query()
             ->whereIn('id', $userIds)
@@ -55,15 +68,16 @@ class ReportController extends Controller
             ->keyBy('id');
 
         $rows = [];
-        foreach ($byUser as $userId => $userTasks) {
-            $user = $users[$userId] ?? null;
-            if (! $user) {
-                continue; // dangling assignment, skip
-            }
+        foreach ($users as $userId => $user) {
+            $userTasks  = $byUser->get($userId, collect());
+            $userExtras = $extrasByUser->get($userId, collect());
 
             $done = $userTasks->where('status', 'done');
             $open = $userTasks->whereIn('status', ['open', 'in_progress']);
 
+            // Workflow KPI (FactorCalculator) + ad-hoc raw KPI (manual entry
+            // on each AdHocTask row). Extras don't go through any factor
+            // math, just sum their `kpi_point` column.
             $kpiTotal = 0.0;
             foreach ($userTasks as $t) {
                 $kpi = $this->factor->kpiPoint($t);
@@ -71,6 +85,19 @@ class ReportController extends Controller
                     $kpiTotal += (float) $kpi;
                 }
             }
+            $extrasKpi = 0.0;
+            foreach ($userExtras as $e) {
+                if ($e->kpi_point !== null) {
+                    $extrasKpi += (float) $e->kpi_point;
+                }
+            }
+            $kpiTotal += $extrasKpi;
+
+            // Count extras in the lifecycle buckets so "total / done / open"
+            // reflects everything the employee actually owns, not just the
+            // workflow-side slice.
+            $extrasDone = $userExtras->where('status', 'done')->count();
+            $extrasOpen = $userExtras->whereIn('status', ['open', 'in_progress'])->count();
 
             // Two delay buckets so the page stops contradicting itself:
             //   - on-time rate is historical and only meaningful over finished
@@ -99,10 +126,11 @@ class ReportController extends Controller
                 'id'           => (int) $user->id,
                 'name'         => $user->name,
                 'role'         => $user->role,
-                'total'        => $userTasks->count(),
-                'done'         => $done->count(),
-                'open'         => $open->count(),
+                'total'        => $userTasks->count() + $userExtras->count(),
+                'done'         => $done->count() + $extrasDone,
+                'open'         => $open->count() + $extrasOpen,
                 'kpi_total'    => round($kpiTotal, 2),
+                'extras_kpi'   => round($extrasKpi, 2),
                 'avg_delay'    => $avgDelay,
                 'max_delay'    => $maxDelay,
                 'late_count'   => $late->count(),

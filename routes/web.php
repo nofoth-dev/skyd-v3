@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdHocTaskController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\ProjectController;
@@ -38,6 +39,7 @@ Route::middleware('auth')->group(function () {
     Route::view('/templates',     'templates')->name('templates.page');
     Route::view('/approvals',     'approvals')->name('approvals.page');
     Route::view('/employees',     'employees')->name('employees.page');
+    Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
 
     // Admin: employee management
@@ -62,6 +64,7 @@ Route::middleware('auth')->group(function () {
     Route::apiResource('projects', ProjectController::class);
     Route::apiResource('clients',  ClientController::class);
     Route::apiResource('tsrs',     TsrController::class);
+    Route::apiResource('ad-hoc-tasks', AdHocTaskController::class)->parameters(['ad-hoc-tasks' => 'adHocTask']);
 
     Route::apiResource('workflow-templates', WorkflowTemplateController::class)
         ->parameters(['workflow-templates' => 'template']);

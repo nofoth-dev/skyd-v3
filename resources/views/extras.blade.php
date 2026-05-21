@@ -1,0 +1,347 @@
+@php
+    use App\Models\AdHocTask;
+    use App\Models\User;
+
+    $me        = auth()->user();
+    $canManage = $me?->hasRole('admin', 'pm') ?? false;
+
+    // Managers see everyone's extras; everyone else sees their own queue.
+    // This matches what /ad-hoc-tasks (index) returns server-side so the
+    // page never shows a row the API won't let the user edit.
+    $rows = AdHocTask::with('assignee:id,name,role')
+        ->when(! $canManage, fn ($q) => $q->where('assigned_to', $me?->id))
+        ->latest('assigned_date')
+        ->latest('id')
+        ->get()
+        ->map(fn (AdHocTask $t) => [
+            'id'              => $t->id,
+            'name'            => $t->name,
+            'description'     => $t->description,
+            'assigned_to'     => $t->assigned_to,
+            'assignee_name'   => $t->assignee?->name,
+            'assignee_role'   => $t->assignee?->role,
+            'hours'           => (float) ($t->hours ?? 0),
+            'kpi_point'       => $t->kpi_point !== null ? (float) $t->kpi_point : null,
+            'assigned_date'   => optional($t->assigned_date)->format('Y-m-d'),
+            'status'          => $t->status,
+            'employee_status' => $t->employee_status,
+        ])
+        ->all();
+
+    $employees = User::orderBy('name')
+        ->get(['id', 'name', 'role'])
+        ->map(fn ($u) => ['id' => (int) $u->id, 'name' => $u->name, 'role' => $u->role])
+        ->all();
+@endphp
+
+<x-layout heading="Extras" subheading="Standalone tasks — not tied to any project, workflow, or TSR. Count toward employee KPI.">
+
+    <div x-data="extrasPanel({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ $canManage ? 'true' : 'false' }})" class="space-y-5">
+
+        <x-page-hero
+            eyebrow="One-offs"
+            title='Track <span class="text-gradient">extra</span> work outside the pipeline.'
+            subtitle="Internal errands, R&amp;D spikes, paid leave logging — anything that doesn't belong to a project but should still count toward the employee's KPI."
+            tone="rose">
+            @if($canManage)
+                <button @click="openCreate()"
+                        class="inline-flex items-center gap-1.5 text-sm font-semibold rounded-xl bg-white text-slate-900 hover:scale-[1.03] active:scale-100 transition px-4 py-2 shadow-lg">
+                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/></svg>
+                    New extra
+                </button>
+            @endif
+        </x-page-hero>
+
+        {{-- ============ Create / edit modal ============ --}}
+        <div x-show="modalOpen" x-cloak x-transition.opacity
+             class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div @click.outside="cancelEdit()" class="bg-white rounded-2xl shadow-2xl w-full max-w-xl">
+                <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                    <h2 class="text-base font-semibold tracking-tight">
+                        <span x-show="!draft.id">New extra task</span>
+                        <span x-show="draft.id" x-cloak>Edit extra task</span>
+                    </h2>
+                    <button @click="cancelEdit()" class="text-slate-400 hover:text-slate-700">
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <div class="px-6 py-5 space-y-4">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Task name <span class="text-rose-500">*</span></label>
+                        <input x-model="draft.name" placeholder="e.g. Re-organize archive room"
+                               class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Description</label>
+                        <textarea x-model="draft.description" rows="2"
+                                  class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-rose-400 focus:border-rose-400"></textarea>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Assignee</label>
+                            <select x-model.number="draft.assigned_to"
+                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2">
+                                <option :value="null">— unassigned —</option>
+                                <template x-for="emp in employees" :key="emp.id">
+                                    <option :value="emp.id" x-text="`${emp.name} (${emp.role})`"></option>
+                                </template>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Assigned date</label>
+                            <input type="date" x-model="draft.assigned_date"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Raw hours — no factor math applies.">Hours</label>
+                            <input type="number" step="0.25" min="0" x-model.number="draft.hours"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Manually-entered KPI points. Feeds into the employee performance report alongside workflow KPI.">KPI point</label>
+                            <input type="number" step="0.5" x-model.number="draft.kpi_point"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
+                        </div>
+                    </div>
+                    <div x-show="error" x-cloak class="text-xs text-rose-600" x-text="error"></div>
+                </div>
+                <div class="px-6 py-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                    <button @click="cancelEdit()" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
+                    <button @click="save()" :disabled="!draft.name || saving"
+                            class="text-xs font-medium text-white bg-rose-500 hover:bg-rose-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
+                        <span x-show="!saving">Save</span>
+                        <span x-show="saving" x-cloak>Saving…</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        {{-- ============ List ============ --}}
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-x-auto">
+            <table class="w-full text-sm min-w-[820px]">
+                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                        <th class="px-3 py-2 text-left">Task</th>
+                        <th class="px-3 py-2 text-left">Assignee</th>
+                        <th class="px-3 py-2">Date</th>
+                        <th class="px-3 py-2 text-right">Hours</th>
+                        <th class="px-3 py-2 text-right">KPI</th>
+                        <th class="px-3 py-2">Status</th>
+                        <th class="px-3 py-2">Employee</th>
+                        @if($canManage)
+                            <th class="px-3 py-2 w-20"></th>
+                        @endif
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="row in rows" :key="row.id">
+                        <tr class="border-t border-slate-100 hover:bg-rose-50/30">
+                            <td class="px-3 py-2">
+                                <div class="font-medium" x-text="row.name"></div>
+                                <div class="text-xs text-slate-500 line-clamp-1" x-text="row.description || ''"></div>
+                            </td>
+                            <td class="px-3 py-2 text-slate-600">
+                                <span x-text="row.assignee_name || '— unassigned —'"></span>
+                                <template x-if="row.assignee_role">
+                                    <span class="ml-1 text-[10px] uppercase tracking-wide text-slate-400" x-text="row.assignee_role"></span>
+                                </template>
+                            </td>
+                            <td class="px-3 py-2 text-slate-500 tabular-nums" x-text="row.assigned_date ?? '—'"></td>
+                            <td class="px-3 py-2 text-right tabular-nums" x-text="row.hours.toFixed(2)"></td>
+                            <td class="px-3 py-2 text-right tabular-nums text-violet-700 font-medium">
+                                <span x-text="row.kpi_point !== null ? row.kpi_point.toFixed(2) : '—'"></span>
+                            </td>
+                            <td class="px-3 py-2">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
+                                      :class="row.status === 'done' ? 'bg-emerald-100 text-emerald-700'
+                                            : row.status === 'in_progress' ? 'bg-indigo-100 text-indigo-700'
+                                            : row.status === 'cancelled' ? 'bg-slate-100 text-slate-500'
+                                            : 'bg-amber-100 text-amber-700'"
+                                      x-text="row.status.replace('_',' ')"></span>
+                            </td>
+                            <td class="px-3 py-2">
+                                <template x-if="canEditEmployeeStatus(row)">
+                                    <select x-model="row.employee_status" @change="saveEmployeeStatus(row)"
+                                            class="text-xs border-slate-300 rounded px-2 py-0.5">
+                                        <option value="to_do">to do</option>
+                                        <option value="in_progress">in progress</option>
+                                        <option value="done">done</option>
+                                    </select>
+                                </template>
+                                <template x-if="!canEditEmployeeStatus(row)">
+                                    <span class="text-xs text-slate-500" x-text="row.employee_status.replace('_',' ')"></span>
+                                </template>
+                            </td>
+                            @if($canManage)
+                                <td class="px-3 py-2 text-right">
+                                    <button @click="openEdit(row)" class="text-indigo-600 hover:underline text-xs mr-2">Edit</button>
+                                    <button x-show="!row._armed && !row._deleting"
+                                            @click="armDelete(row)"
+                                            class="text-slate-400 hover:text-rose-600" title="Delete">
+                                        <svg class="h-4 w-4 inline" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
+                                    </button>
+                                    <button x-show="row._armed && !row._deleting" x-cloak
+                                            @click="remove(row)"
+                                            class="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-600 text-white hover:bg-rose-700"
+                                            title="Click again to confirm.">Confirm</button>
+                                    <span x-show="row._deleting" x-cloak class="text-[10px] text-slate-400 italic">deleting…</span>
+                                </td>
+                            @endif
+                        </tr>
+                    </template>
+                    <tr x-show="rows.length === 0">
+                        <td :colspan="{{ $canManage ? 8 : 7 }}" class="py-12 text-center text-slate-400">
+                            @if($canManage)
+                                No extra tasks yet — click <strong>+ New extra</strong> to log one.
+                            @else
+                                No extras assigned to you.
+                            @endif
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        function extrasPanel(initialRows, employees, canManage) {
+            // Initial-draft shape inlined as a const so the object literal
+            // below doesn't try to call `this.emptyDraft()` during its own
+            // construction — `this` isn't bound to the panel object yet at
+            // that point, which used to silently break Alpine init and
+            // leave the entire page non-interactive (no working buttons).
+            const initialDraft = () => ({
+                id: null, name: '', description: '', assigned_to: null,
+                hours: 0, kpi_point: null, assigned_date: null,
+            });
+
+            return {
+                rows: initialRows.map(r => ({ ...r, _armed: false, _deleting: false, _armTimer: null })),
+                employees,
+                canManage,
+                modalOpen: false,
+                draft: initialDraft(),
+                saving: false,
+                error: '',
+
+                emptyDraft() {
+                    return initialDraft();
+                },
+                openCreate() {
+                    this.draft = this.emptyDraft();
+                    this.error = '';
+                    this.modalOpen = true;
+                },
+                openEdit(row) {
+                    this.draft = { ...row };
+                    this.error = '';
+                    this.modalOpen = true;
+                },
+                cancelEdit() {
+                    this.modalOpen = false;
+                    this.draft = this.emptyDraft();
+                    this.error = '';
+                },
+
+                csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+
+                async save() {
+                    this.saving = true;
+                    this.error = '';
+                    try {
+                        const isEdit = !!this.draft.id;
+                        const url    = isEdit ? `/ad-hoc-tasks/${this.draft.id}` : '/ad-hoc-tasks';
+                        const method = isEdit ? 'PATCH' : 'POST';
+                        const res = await fetch(url, {
+                            method,
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                            body: JSON.stringify(this.draft),
+                        });
+                        if (!res.ok) {
+                            const body = await res.json().catch(() => ({}));
+                            throw new Error(body.message || JSON.stringify(body.errors || body));
+                        }
+                        const fresh = await res.json();
+                        const normalized = this.normalize(fresh);
+                        if (isEdit) {
+                            const i = this.rows.findIndex(r => r.id === fresh.id);
+                            if (i >= 0) this.rows.splice(i, 1, normalized);
+                        } else {
+                            this.rows.unshift(normalized);
+                        }
+                        this.modalOpen = false;
+                        this.draft = this.emptyDraft();
+                    } catch (e) {
+                        this.error = e.message;
+                    } finally {
+                        this.saving = false;
+                    }
+                },
+
+                normalize(api) {
+                    return {
+                        id: api.id,
+                        name: api.name,
+                        description: api.description,
+                        assigned_to: api.assigned_to,
+                        assignee_name: api.assignee?.name ?? null,
+                        assignee_role: api.assignee?.role ?? null,
+                        hours: Number(api.hours ?? 0),
+                        kpi_point: api.kpi_point !== null && api.kpi_point !== undefined ? Number(api.kpi_point) : null,
+                        assigned_date: api.assigned_date ? String(api.assigned_date).slice(0, 10) : null,
+                        status: api.status,
+                        employee_status: api.employee_status,
+                        _armed: false, _deleting: false, _armTimer: null,
+                    };
+                },
+
+                canEditEmployeeStatus(row) {
+                    // Assignee can flip their own employee_status; managers
+                    // can flip anyone's via the full edit modal.
+                    return row.assignee_name && (this.canManage || row._isMine);
+                },
+
+                async saveEmployeeStatus(row) {
+                    try {
+                        const res = await fetch(`/ad-hoc-tasks/${row.id}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                            body: JSON.stringify({ employee_status: row.employee_status }),
+                        });
+                        if (!res.ok) throw new Error('save failed');
+                    } catch (e) { alert(e.message); }
+                },
+
+                // Two-stage delete — same UX as projects page so a stray
+                // click never blows away the row.
+                armDelete(row) {
+                    row._armed = true;
+                    if (row._armTimer) clearTimeout(row._armTimer);
+                    row._armTimer = setTimeout(() => { row._armed = false; }, 4000);
+                },
+                async remove(row) {
+                    if (row._deleting) return;
+                    row._deleting = true;
+                    row._armed = false;
+                    if (row._armTimer) clearTimeout(row._armTimer);
+                    try {
+                        const res = await fetch(`/ad-hoc-tasks/${row.id}`, {
+                            method: 'DELETE',
+                            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        });
+                        if (res.ok) {
+                            this.rows = this.rows.filter(r => r.id !== row.id);
+                        } else {
+                            row._deleting = false;
+                            const body = await res.json().catch(() => ({}));
+                            alert(body.message || `Delete failed (HTTP ${res.status}).`);
+                        }
+                    } catch (e) {
+                        row._deleting = false;
+                        alert(`Delete failed: ${e.message}`);
+                    }
+                },
+            };
+        }
+    </script>
+</x-layout>

@@ -1,4 +1,5 @@
 @php
+    use App\Models\AdHocTask;
     use App\Models\WorkflowTask;
     use App\Models\Subtask;
     use App\Models\User;
@@ -144,10 +145,58 @@
             ];
         });
 
+    // Ad-hoc tasks live outside the project/workflow/TSR pipeline (see
+    // AdHocTask migration). They don't carry P/Q/S because they don't
+    // chain — but they still belong on the engineer's queue so /sheet
+    // shows everything the assignee is on the hook for. Status column is
+    // their own (open/in_progress/done/cancelled), KPI is the raw value
+    // from ad_hoc_tasks.kpi_point (no FactorCalculator math).
+    $extrasRows = AdHocTask::with('assignee:id,name,role')
+        ->when(! $showAll && $selectedUserId, fn ($q) => $q->where('assigned_to', $selectedUserId))
+        ->when($showAll, fn ($q) => $q->whereNotNull('assigned_to'))
+        ->orderBy('assigned_date')
+        ->orderBy('id')
+        ->get()
+        ->map(fn (AdHocTask $t) => [
+            'id'                     => $t->id,
+            'row_key'                => 'e' . $t->id,
+            'is_subtask'             => false,
+            'is_extra'               => true,
+            'parent_id'              => null,
+            'parent_name'            => null,
+            'status'                 => $t->status,
+            'employee_status'        => $t->employee_status,
+            'client'                 => null,
+            'condition'              => null,
+            'task'                   => $t->name,
+            'method'                 => 'extra',
+            'lod'                    => null,
+            'area'                   => null,
+            'case'                   => null,
+            'pending_to_case'        => null,
+            'pending_reason'         => null,
+            'assigned_date'          => optional($t->assigned_date)?->format('Y-m-d'),
+            'queue_order'            => null,
+            'expected_hours'         => $t->hours,
+            'employee_hours_factor'  => 1.0,
+            'lod_area_factor'        => 1.0,
+            'client_expected_finish' => null,
+            'actual_expected_finish' => null,
+            'manual_override_finish' => null,
+            'delay_working_days'     => null,
+            'delay_to_task_ratio'    => null,
+            'assignee_id'            => $t->assigned_to,
+            'assignee'               => $t->assignee?->name,
+            'assignee_role'          => $t->assignee?->role,
+            // KPI / Expected h come from the row itself, not FactorCalculator.
+            'kpi_point'              => $t->kpi_point !== null ? (float) $t->kpi_point : null,
+            'expected_time_kpi'      => (float) $t->hours,
+        ]);
+
     // Merge then sort to match the existing main-task ordering: queue_order
-    // (admin drag-and-drop) wins, then assigned_date, then id. Subtasks have
-    // no queue_order so they fall in with the unordered tail.
-    $rows = $mainRows->concat($subRows)
+    // (admin drag-and-drop) wins, then assigned_date, then id. Subtasks +
+    // extras have no queue_order so they fall in with the unordered tail.
+    $rows = $mainRows->concat($subRows)->concat($extrasRows)
         ->sortBy([
             fn ($a, $b) => ($a['queue_order'] ?? PHP_INT_MAX) <=> ($b['queue_order'] ?? PHP_INT_MAX),
             fn ($a, $b) => strcmp((string) ($a['assigned_date'] ?? '9999-12-31'), (string) ($b['assigned_date'] ?? '9999-12-31')),

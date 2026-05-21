@@ -40,6 +40,7 @@
         ['label' => 'Templates',  'route' => 'templates.page','icon' => 'M5 4h14a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM5 14h14a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4a1 1 0 011-1z'],
         ['label' => 'Clients',    'route' => 'clients.page',  'icon' => 'M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0'],
         ['label' => 'TSR',        'route' => 'tsr.page',      'icon' => 'M9 12h6M9 16h6M9 8h6M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z'],
+        ['label' => 'Extras',     'route' => 'extras.page',   'icon' => 'M12 4v16m-8-8h16'],
     ];
 
     if ($isReviewer) {
