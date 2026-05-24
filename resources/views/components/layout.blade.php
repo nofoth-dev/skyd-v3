@@ -239,8 +239,13 @@
 
                         <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100">
                             <h4 class="text-sm font-semibold">Notifications</h4>
-                            <button @click="markAllRead()" x-show="count > 0"
-                                    class="text-xs text-indigo-600 hover:underline">Mark all read</button>
+                            <div class="flex items-center gap-3">
+                                <button @click="markAllRead()" x-show="count > 0"
+                                        class="text-xs text-indigo-600 hover:underline">Mark all read</button>
+                                <button @click="clearRead()" x-show="read.length > 0"
+                                        class="text-xs text-slate-500 hover:text-rose-600 hover:underline"
+                                        title="Delete all read notifications">Clear read</button>
+                            </div>
                         </div>
 
                         <div class="max-h-80 overflow-y-auto dark-scroll">
@@ -252,30 +257,49 @@
                             </template>
 
                             <template x-for="n in unread" :key="n.id">
-                                <a :href="`/projects-page/${n.data.project_id ?? ''}`"
-                                   @click="markRead(n.id)"
-                                   class="block px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 relative">
-                                    <span class="absolute left-2 top-5 h-2 w-2 rounded-full bg-indigo-500"></span>
-                                    <div class="pl-4">
-                                        <div class="text-sm font-medium" x-text="n.data.task_name"></div>
-                                        <div class="text-xs text-slate-500 mt-0.5" x-text="(n.data.project_name ?? '') + (n.data.client_name ? ' · ' + n.data.client_name : '')"></div>
-                                        <div class="text-[11px] text-slate-400 mt-1" x-text="ago(n.created_at)"></div>
-                                    </div>
-                                </a>
+                                <div class="group block px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 relative">
+                                    <span class="absolute left-2 top-5 h-2 w-2 rounded-full" :class="dotColor(n)"></span>
+                                    <a :href="hrefFor(n)" @click="markRead(n.id)" class="block pl-4 pr-7">
+                                        <div class="flex items-start gap-2">
+                                            <span class="text-[9px] uppercase tracking-widest font-semibold px-1.5 py-0.5 rounded mt-0.5"
+                                                  :class="badgeClass(n)" x-text="kindLabel(n)"></span>
+                                            <div class="flex-1 min-w-0">
+                                                <div class="text-sm font-medium truncate" x-text="titleFor(n)"></div>
+                                                <div class="text-xs text-slate-600 mt-0.5 line-clamp-2" x-text="messageFor(n)"></div>
+                                                <div class="text-[11px] text-slate-400 mt-1" x-text="subtitleFor(n) + ' · ' + ago(n.created_at)"></div>
+                                            </div>
+                                        </div>
+                                    </a>
+                                    <button @click.stop="destroy(n.id)"
+                                            class="absolute right-2 top-3 p-1 rounded text-slate-300 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 transition"
+                                            title="Delete">
+                                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                                    </button>
+                                </div>
                             </template>
 
                             <template x-if="read.length > 0">
                                 <div class="px-4 py-2 text-[10px] uppercase tracking-widest text-slate-400 bg-slate-50">Earlier</div>
                             </template>
                             <template x-for="n in read" :key="n.id">
-                                <a :href="`/projects-page/${n.data.project_id ?? ''}`"
-                                   class="block px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 text-slate-500">
-                                    <div class="pl-4">
-                                        <div class="text-sm" x-text="n.data.task_name"></div>
-                                        <div class="text-xs text-slate-400 mt-0.5" x-text="(n.data.project_name ?? '') + (n.data.client_name ? ' · ' + n.data.client_name : '')"></div>
-                                        <div class="text-[11px] text-slate-400 mt-1" x-text="ago(n.created_at)"></div>
-                                    </div>
-                                </a>
+                                <div class="group block px-4 py-3 hover:bg-slate-50 border-b border-slate-50 last:border-0 text-slate-500 relative">
+                                    <a :href="hrefFor(n)" class="block pr-7">
+                                        <div class="flex items-start gap-2">
+                                            <span class="text-[9px] uppercase tracking-widest font-semibold px-1.5 py-0.5 rounded mt-0.5 opacity-60"
+                                                  :class="badgeClass(n)" x-text="kindLabel(n)"></span>
+                                            <div class="flex-1 min-w-0">
+                                                <div class="text-sm truncate" x-text="titleFor(n)"></div>
+                                                <div class="text-xs text-slate-400 mt-0.5 line-clamp-2" x-text="messageFor(n)"></div>
+                                                <div class="text-[11px] text-slate-400 mt-1" x-text="subtitleFor(n) + ' · ' + ago(n.created_at)"></div>
+                                            </div>
+                                        </div>
+                                    </a>
+                                    <button @click.stop="destroy(n.id)"
+                                            class="absolute right-2 top-3 p-1 rounded text-slate-300 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 transition"
+                                            title="Delete">
+                                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                                    </button>
+                                </div>
                             </template>
                         </div>
                     </div>
@@ -358,7 +382,103 @@
                 await fetch('/notifications/read-all', { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
                 this.fetchAll();
             },
+            async destroy(id) {
+                // Optimistic: drop the row locally so the dropdown stays
+                // responsive; backend delete is fire-and-forget. fetchAll
+                // afterwards reconciles state if anything was missed.
+                this.unread = this.unread.filter(n => n.id !== id);
+                this.read   = this.read.filter(n => n.id !== id);
+                await fetch(`/notifications/${id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
+                this.fetchAll();
+            },
+            async clearRead() {
+                await fetch('/notifications/clear-read', { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
+                this.fetchAll();
+            },
             toggle() { this.open = !this.open; if (this.open) this.fetchAll(); },
+
+            // === Kind-aware routing / labelling ===========================
+            // Different notification kinds need to land you in different
+            // parts of the app. The bell used to send everyone to
+            // /projects-page/{id}, which 404'd for case_request_*  and
+            // adhoc_assigned because they don't carry a project_id (or
+            // the project doesn't matter — the engineer needs Approvals
+            // or Extras, not the project detail).
+            hrefFor(n) {
+                const d   = n.data || {};
+                const k   = d.kind || this.inferKind(n);
+                if (k === 'case_request_created')   return '/approvals';
+                if (k === 'case_request_decided')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
+                if (k === 'adhoc_assigned')         return '/extras';
+                if (d.is_subtask || k === 'subtask_assigned' || k === 'subtask_opened') {
+                    return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
+                }
+                return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
+            },
+            // Old notification rows pre-date the `kind` field — infer from
+            // the payload shape so users with stale rows still see useful
+            // labels instead of "task".
+            inferKind(n) {
+                const d = n.data || {};
+                if (d.request_id && d.status) return 'case_request_decided';
+                if (d.request_id)             return 'case_request_created';
+                if (d.is_adhoc)               return 'adhoc_assigned';
+                if (d.is_subtask)             return 'subtask_opened';
+                return 'task_opened';
+            },
+            kindLabel(n) {
+                const k = (n.data && n.data.kind) || this.inferKind(n);
+                return {
+                    task_assigned:         'Assigned',
+                    task_opened:           'Ready',
+                    subtask_assigned:      'Assigned',
+                    subtask_opened:        'Ready',
+                    adhoc_assigned:        'Extra',
+                    case_request_created:  'Review',
+                    case_request_decided:  (n.data && n.data.status === 'approved') ? 'Approved' : 'Rejected',
+                }[k] || 'Note';
+            },
+            badgeClass(n) {
+                const k = (n.data && n.data.kind) || this.inferKind(n);
+                return {
+                    task_assigned:         'bg-sky-100 text-sky-700',
+                    task_opened:           'bg-emerald-100 text-emerald-700',
+                    subtask_assigned:      'bg-sky-100 text-sky-700',
+                    subtask_opened:        'bg-emerald-100 text-emerald-700',
+                    adhoc_assigned:        'bg-amber-100 text-amber-700',
+                    case_request_created:  'bg-violet-100 text-violet-700',
+                    case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700',
+                }[k] || 'bg-slate-100 text-slate-600';
+            },
+            dotColor(n) {
+                const k = (n.data && n.data.kind) || this.inferKind(n);
+                return {
+                    task_assigned:         'bg-sky-500',
+                    task_opened:           'bg-emerald-500',
+                    subtask_assigned:      'bg-sky-500',
+                    subtask_opened:        'bg-emerald-500',
+                    adhoc_assigned:        'bg-amber-500',
+                    case_request_created:  'bg-violet-500',
+                    case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-500' : 'bg-rose-500',
+                }[k] || 'bg-indigo-500';
+            },
+            titleFor(n) {
+                const d = n.data || {};
+                return d.task_name || d.project_name || 'Notification';
+            },
+            messageFor(n) {
+                const d = n.data || {};
+                return d.message || '';
+            },
+            subtitleFor(n) {
+                const d = n.data || {};
+                const parts = [];
+                if (d.project_name) parts.push(d.project_name);
+                if (d.client_name)  parts.push(d.client_name);
+                if (d.parent_name)  parts.push('↳ ' + d.parent_name);
+                return parts.join(' · ');
+            },
+
             ago(iso) {
                 const d = new Date(iso); const s = Math.floor((Date.now() - d.getTime()) / 1000);
                 if (s < 60) return 'just now';

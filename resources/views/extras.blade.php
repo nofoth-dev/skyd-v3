@@ -25,6 +25,11 @@
             'assigned_date'   => optional($t->assigned_date)->format('Y-m-d'),
             'status'          => $t->status,
             'employee_status' => $t->employee_status,
+            // The Alpine state uses _isMine to decide whether an engineer
+            // can inline-edit their own row's employee_status. Without
+            // this flag the canEditEmployeeStatus() check always falls
+            // back to the read-only chip.
+            '_isMine'         => $me && $t->assigned_to === $me->id,
         ])
         ->all();
 

@@ -21,6 +21,28 @@ class WorkflowTaskController extends Controller
         return Auth::user()?->hasRole('admin', 'pm') ?? false;
     }
 
+    /**
+     * Enforce TSR eligibility (tsr_user pivot) when both an assignee and a
+     * TSR are present. Empty eligibility list = open to everyone.
+     */
+    private function assertAssigneeEligible(?int $assigneeId, ?int $tsrId): void
+    {
+        if (! $assigneeId || ! $tsrId) {
+            return;
+        }
+        $tsr = Tsr::with('eligibleUsers:id,name')->find($tsrId);
+        if (! $tsr) {
+            return;
+        }
+        $allowed = $tsr->eligibleUsers->pluck('id')->map(fn ($id) => (int) $id)->all();
+        if (! empty($allowed) && ! in_array((int) $assigneeId, $allowed, true)) {
+            $names = $tsr->eligibleUsers->pluck('name')->implode(', ');
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assigned_to' => "This TSR is only assignable to: {$names}. Update eligibility on the TSR catalog if you need someone else.",
+            ]);
+        }
+    }
+
     public function store(Request $request, Workflow $workflow): JsonResponse
     {
         if (! $this->canManageWorkflow()) {
@@ -43,6 +65,14 @@ class WorkflowTaskController extends Controller
         $prereqs = $data['prerequisites'] ?? [];
         unset($data['prerequisites']);
         $data['workflow_id'] = $workflow->id;
+
+        // Mirror update()'s eligibility guard at create time — otherwise an
+        // admin can wire an ineligible assignee at creation, and only finds
+        // out on the next edit.
+        $this->assertAssigneeEligible(
+            $data['assigned_to'] ?? null,
+            $data['tsr_id'] ?? null
+        );
 
         // Subtasks materialize automatically from the TSR catalog via the
         // WorkflowTask::created model hook — nothing to do here.
@@ -114,18 +144,7 @@ class WorkflowTaskController extends Controller
         // Enforce TSR eligibility on the main task assignee too.
         $newAssignee = array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $task->assigned_to;
         $newTsrId    = array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $task->tsr_id;
-        if ($newAssignee && $newTsrId) {
-            $tsr = Tsr::with('eligibleUsers:id,name')->find($newTsrId);
-            if ($tsr) {
-                $allowed = $tsr->eligibleUsers->pluck('id')->map(fn ($id) => (int) $id)->all();
-                if (! empty($allowed) && ! in_array((int) $newAssignee, $allowed, true)) {
-                    $names = $tsr->eligibleUsers->pluck('name')->implode(', ');
-                    throw \Illuminate\Validation\ValidationException::withMessages([
-                        'assigned_to' => "This TSR is only assignable to: {$names}. Update eligibility on the TSR catalog if you need someone else.",
-                    ]);
-                }
-            }
-        }
+        $this->assertAssigneeEligible($newAssignee, $newTsrId);
 
         $task->update($data);
 
@@ -165,12 +184,62 @@ class WorkflowTaskController extends Controller
 
         $data = $request->validate([
             'prerequisites'   => ['required', 'array'],
-            'prerequisites.*' => ['exists:workflow_tasks,id'],
+            'prerequisites.*' => ['exists:workflow_tasks,id', 'distinct'],
         ]);
 
-        $task->prerequisites()->sync($data['prerequisites']);
+        // Filter twice: only tasks in the same workflow (cross-workflow edges
+        // would break the cascade), and never self-loop. Cycles are caught
+        // before persisting so isReady() can't deadlock on an A→B→A graph.
+        $allowedIds = WorkflowTask::where('workflow_id', $task->workflow_id)
+            ->where('id', '!=', $task->id)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $clean = array_values(array_intersect(
+            array_map('intval', $data['prerequisites']),
+            $allowedIds
+        ));
+
+        if ($this->wouldCreateCycle($task, $clean)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'prerequisites' => 'These prerequisites would create a cycle in the workflow.',
+            ]);
+        }
+
+        $task->prerequisites()->sync($clean);
 
         return response()->json($task->load('prerequisites'));
+    }
+
+    /**
+     * Cycle check: walking forward from any proposed prereq, can we reach
+     * the task we're about to attach them to? If yes, the edge closes a loop.
+     */
+    private function wouldCreateCycle(WorkflowTask $task, array $prereqIds): bool
+    {
+        if (empty($prereqIds)) {
+            return false;
+        }
+        // BFS forward through dependents() starting from each prereq.
+        $visited = [];
+        $queue   = $prereqIds;
+        while (! empty($queue)) {
+            $current = array_shift($queue);
+            if (isset($visited[$current])) continue;
+            $visited[$current] = true;
+            if ($current === $task->id) {
+                return true;
+            }
+            $next = WorkflowTask::find($current)
+                ?->dependents()
+                ->pluck('workflow_tasks.id')
+                ->all() ?? [];
+            foreach ($next as $n) {
+                if (! isset($visited[$n])) $queue[] = (int) $n;
+            }
+        }
+        return false;
     }
 
     public function destroy(WorkflowTask $task): JsonResponse

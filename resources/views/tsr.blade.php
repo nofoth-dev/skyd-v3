@@ -47,7 +47,7 @@
 
 <x-layout heading="TSR Catalog" subheading="{{ $rows->count() }} task types · source of truth for hours, method, and qualified engineers">
 
-    <div x-data="tsrGrid({{ Js::from($rows) }}, {{ Js::from($employees) }})" class="space-y-5">
+    <div x-data="tsrGrid({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($canManageTsrs) }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="Source of truth"
@@ -188,26 +188,26 @@
                     <template x-for="row in mainRows()" :key="row.id">
                         <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
                             <td class="px-3 py-1.5">
-                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model="row.name" @change="save(row, 'name')">
+                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-600"
+                                       x-model="row.name" @change="save(row, 'name')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5">
-                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                        x-model="row.method" @change="save(row, 'method')">
+                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                        x-model="row.method" @change="save(row, 'method')" :disabled="!canManage">
                                     <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option>
                                 </select>
                             </td>
                             <td class="px-3 py-1.5 text-right">
                                 <input type="number" min="0"
                                        :class="bufferOk(row) ? '' : 'ring-2 ring-rose-300 bg-rose-50'"
-                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model.number="row.expect_hours" @change="save(row, 'expect_hours')">
+                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                       x-model.number="row.expect_hours" @change="save(row, 'expect_hours')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5 text-right">
                                 <input type="number" min="0"
                                        :class="bufferOk(row) ? '' : 'ring-2 ring-rose-300 bg-rose-50'"
-                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model.number="row.actual_hours" @change="save(row, 'actual_hours')">
+                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                       x-model.number="row.actual_hours" @change="save(row, 'actual_hours')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5 text-right">
                                 <template x-if="row.expect_hours != null && row.actual_hours != null">
@@ -223,16 +223,16 @@
                                 <span x-show="row.expect_hours == null || row.actual_hours == null" class="text-slate-300">—</span>
                             </td>
                             <td class="px-3 py-1.5 text-right">
-                                <input type="number" step="0.01" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model.number="row.factor" @change="save(row, 'factor')">
+                                <input type="number" step="0.01" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                       x-model.number="row.factor" @change="save(row, 'factor')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5 text-right">
-                                <input type="number" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model.number="row.KPI" @change="save(row, 'KPI')">
+                                <input type="number" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                       x-model.number="row.KPI" @change="save(row, 'KPI')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5">
-                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                        x-model="row.case" @change="save(row, 'case')">
+                                <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                        x-model="row.case" @change="save(row, 'case')" :disabled="!canManage">
                                     <option>Normal</option><option>edit</option><option>redesign</option>
                                 </select>
                             </td>
@@ -311,14 +311,15 @@
                     <template x-for="row in subtaskRows()" :key="row.id">
                         <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
                             <td class="px-3 py-1.5">
-                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                       x-model="row.name" @change="save(row, 'name')">
+                                <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-600"
+                                       x-model="row.name" @change="save(row, 'name')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5">
                                 <select x-model="row.parent_tsr_id" @change="save(row, 'parent_tsr_id')"
                                         x-init="$nextTick(() => { $el.value = row.parent_tsr_id })"
                                         :class="row.parent_tsr_id ? 'text-slate-700' : 'text-rose-600'"
-                                        class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none">
+                                        class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                        :disabled="!canManage">
                                     <option value="">— pick a main TSR —</option>
                                     <template x-for="m in mainRows()" :key="m.id">
                                         <option :value="m.id" x-text="m.name"></option>
@@ -380,10 +381,15 @@
     </div>
 
     <script>
-    function tsrGrid(initial, employees) {
+    function tsrGrid(initial, employees, canManage) {
         return {
             rows: initial.map(r => ({ ...r, _saving: false })),
             employees,
+            // Mirrors the server-side $canManageTsrs gate (admin / PM only).
+            // The Alpine state guards mutation paths so engineers don't get
+            // 403 alerts spammed at them; the real authorization is still on
+            // TsrController::authorizeManager.
+            canManage: !!canManage,
             adding: false,
             error: '',
             draft: { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal', KPI: null },
@@ -394,7 +400,7 @@
             eligSelected: [],
             eligBusy: false,
 
-            resetDraft() { this.draft = { name: '', kind: 'main', method: 'waterfall', expect_hours: 0, case: 'Normal', KPI: null }; this.error = ''; },
+            resetDraft() { this.draft = { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal', KPI: null }; this.error = ''; },
             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
 
             // Split helpers so the catalog renders main and subtask TSRs in
@@ -422,6 +428,7 @@
             },
 
             openElig(row) {
+                if (!this.canManage) return;
                 this.eligTask     = row;
                 this.eligSelected = [...(row.eligible_user_ids || [])];
                 this.eligOpen     = true;
@@ -455,6 +462,7 @@
             },
 
             async create() {
+                if (!this.canManage) return;
                 this.error = '';
                 try {
                     const payload = Object.fromEntries(Object.entries(this.draft).filter(([,v]) => v !== '' && v !== null));
@@ -474,6 +482,7 @@
                 } catch (e) { this.error = e.message; }
             },
             async save(row, field) {
+                if (!this.canManage) return;
                 row._saving = true;
                 try {
                     let value = row[field];
@@ -496,6 +505,7 @@
                 } catch (e) { alert(e.message); } finally { row._saving = false; }
             },
             async remove(row) {
+                if (!this.canManage) return;
                 if (!confirm(`Delete TSR "${row.name}"?`)) return;
                 const res = await fetch(`/tsrs/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
                 if (res.ok) this.rows = this.rows.filter(r => r.id !== row.id);

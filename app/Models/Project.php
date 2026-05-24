@@ -25,6 +25,8 @@ class Project extends Model
     protected $casts = [
         'sign_date' => 'date',
         'start_date' => 'date',
+        'area'       => 'integer',
+        'lod'        => 'integer',
     ];
 
     protected $attributes = [

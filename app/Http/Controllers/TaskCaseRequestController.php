@@ -46,10 +46,15 @@ class TaskCaseRequestController extends Controller
             'status'       => 'pending',
         ]);
 
-        // Notify all admins and PMs.
+        // Notify all admins and PMs — include users whose admin/pm role is
+        // secondary (via user_roles), otherwise multi-role reviewers silently
+        // miss notifications.
         $reviewers = User::query()
-            ->whereIn('role', ['admin', 'pm'])
             ->where('id', '!=', $user->id)
+            ->where(function ($q) {
+                $q->whereIn('role', ['admin', 'pm'])
+                  ->orWhereHas('secondaryRoles', fn ($r) => $r->whereIn('role', ['admin', 'pm']));
+            })
             ->get();
         if ($reviewers->isNotEmpty()) {
             Notification::send($reviewers, new CaseRequestCreatedNotification($req->load('task.workflow.project', 'requester')));

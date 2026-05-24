@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Notifications\TaskAssignedNotification;
 use App\Notifications\TaskOpenedNotification;
 use App\Services\FactorCalculator;
 use App\Services\TaskScheduler;
@@ -127,6 +128,22 @@ class WorkflowTask extends Model
 
         static::saved(function (WorkflowTask $task) {
             $changes = array_keys($task->getChanges());
+
+            // Two distinct notifications fire off assigned_to changes:
+            //   1. TaskAssignedNotification — "you just got this task,
+            //      regardless of state." Fires any time the assignee
+            //      flips to a new non-null user, even on a locked task.
+            //   2. TaskOpenedNotification — "this task is ready to work."
+            //      Fires only when status is 'open'. notifyAssignee()
+            //      owns this branch.
+            // On INSERT, getChanges() comes back empty even though
+            // assigned_to was just persisted, so use wasRecentlyCreated.
+            $assignedToChanged = in_array('assigned_to', $changes, true)
+                || ($task->wasRecentlyCreated && $task->assigned_to);
+
+            if ($assignedToChanged && $task->assigned_to) {
+                $task->notifyNewlyAssigned();
+            }
 
             if (in_array('assigned_to', $changes, true)
                 && $task->status === 'open'
@@ -285,6 +302,24 @@ class WorkflowTask extends Model
         Notification::send($user, new TaskOpenedNotification($this));
     }
 
+    /**
+     * Ping the engineer the moment they're put on a task, even if the task
+     * isn't ready to start yet. Distinct from notifyAssignee(), which is
+     * the "ready to work" signal — this is the "this just landed on your
+     * queue" signal so they can triage / object early.
+     */
+    public function notifyNewlyAssigned(): void
+    {
+        if (! $this->assigned_to) {
+            return;
+        }
+        $user = $this->assignee()->first();
+        if (! $user) return;
+
+        $this->loadMissing(['workflow.project.client']);
+        Notification::send($user, new TaskAssignedNotification($this));
+    }
+
     public function start(): void
     {
         if ($this->status !== 'open') {
@@ -326,7 +361,16 @@ class WorkflowTask extends Model
             // hand on /projects-page/{id}) actually advances when the gating
             // previous-by-order task lands. DAG workflows are unaffected —
             // openIfReady honors the explicit prereqs.
-            foreach ($this->workflow?->tasks()->where('status', 'locked')->get() ?? [] as $sibling) {
+            //
+            // Iterate in workflow order so the sequential fallback can chain
+            // forward. Without orderBy, DB-default order may evaluate later
+            // tasks before their gating predecessor, leaving them locked.
+            $siblings = $this->workflow?->tasks()
+                ->where('status', 'locked')
+                ->orderBy('order')
+                ->orderBy('id')
+                ->get() ?? collect();
+            foreach ($siblings as $sibling) {
                 $sibling->openIfReady();
             }
 

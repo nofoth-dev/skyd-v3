@@ -9,6 +9,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class TsrController extends Controller
@@ -110,27 +111,36 @@ class TsrController extends Controller
             $data['parent_tsr_id'] = null;
         }
 
-        if (array_key_exists('eligible_user_ids', $data)) {
-            $tsr->eligibleUsers()->sync($data['eligible_user_ids']);
-            unset($data['eligible_user_ids']);
-        }
+        // Wrap the update + cascade together. Without a transaction, two
+        // concurrent requests editing the same TSR's kind/parent could race
+        // — the second one's reparentLiveSubtasks could delete rows the
+        // first one just moved.
+        $tsr = DB::transaction(function () use ($tsr, $data) {
+            if (array_key_exists('eligible_user_ids', $data)) {
+                $tsr->eligibleUsers()->sync($data['eligible_user_ids']);
+                unset($data['eligible_user_ids']);
+            }
 
-        $oldParentTsrId = $tsr->parent_tsr_id;
-        $oldKind        = $tsr->kind;
+            $oldParentTsrId = $tsr->parent_tsr_id;
+            $oldKind        = $tsr->kind;
 
-        $tsr->update($data);
+            $tsr->update($data);
 
-        // Propagate catalog edits to every live workflow that's already using
-        // this subtask TSR:
-        //   - parent_tsr_id changed → reparent each existing subtask row to
-        //     the matching main task in its workflow (or detach if none).
-        //   - kind flipped subtask → main → existing rows no longer make
-        //     sense; drop them.
-        if ($oldKind === 'subtask' && $tsr->kind === 'main') {
-            Subtask::where('tsr_id', $tsr->id)->delete();
-        } elseif ($tsr->kind === 'subtask' && (int) $tsr->parent_tsr_id !== (int) $oldParentTsrId) {
-            $this->reparentLiveSubtasks($tsr);
-        }
+            // Propagate catalog edits to every live workflow that's already
+            // using this subtask TSR:
+            //   - parent_tsr_id changed → reparent each existing subtask row
+            //     to the matching main task in its workflow (or detach if
+            //     none).
+            //   - kind flipped subtask → main → existing rows no longer
+            //     make sense; drop them.
+            if ($oldKind === 'subtask' && $tsr->kind === 'main') {
+                Subtask::where('tsr_id', $tsr->id)->delete();
+            } elseif ($tsr->kind === 'subtask' && (int) $tsr->parent_tsr_id !== (int) $oldParentTsrId) {
+                $this->reparentLiveSubtasks($tsr);
+            }
+
+            return $tsr;
+        });
 
         return response()->json($tsr->load('eligibleUsers:id,name,role'));
     }

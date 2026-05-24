@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Notifications\SubtaskAssignedNotification;
 use App\Notifications\SubtaskOpenedNotification;
 use App\Services\TaskScheduler;
 use Illuminate\Database\Eloquent\Model;
@@ -85,6 +86,17 @@ class Subtask extends Model
         // own scheduling and the assignee queue.
         static::saved(function (Subtask $sub) {
             $changes = array_keys($sub->getChanges());
+
+            // Notify the engineer the moment they're put on a subtask, even
+            // if the row's still locked behind a sibling. Mirrors the same
+            // "assigned vs. opened" split on WorkflowTask — distinct from
+            // notifyAssignee() which fires when the subtask opens.
+            $assignedToChanged = in_array('assigned_to', $changes, true)
+                || ($sub->wasRecentlyCreated && $sub->assigned_to);
+            if ($assignedToChanged && $sub->assigned_to) {
+                $sub->notifyNewlyAssigned();
+            }
+
             $watched = ['assigned_to', 'assigned_date', 'expected_hours'];
             if (! array_intersect($watched, $changes)) {
                 return;
@@ -130,6 +142,22 @@ class Subtask extends Model
 
         $this->loadMissing(['parent.workflow.project.client']);
         Notification::send($user, new SubtaskOpenedNotification($this));
+    }
+
+    /**
+     * Mirror WorkflowTask::notifyNewlyAssigned — ping the engineer the
+     * moment the subtask lands on their queue, regardless of status.
+     */
+    public function notifyNewlyAssigned(): void
+    {
+        if (! $this->assigned_to) {
+            return;
+        }
+        $user = $this->assignee()->first();
+        if (! $user) return;
+
+        $this->loadMissing(['parent.workflow.project.client']);
+        Notification::send($user, new SubtaskAssignedNotification($this));
     }
 
     public function tsr(): BelongsTo

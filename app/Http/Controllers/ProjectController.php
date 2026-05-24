@@ -59,13 +59,17 @@ class ProjectController extends Controller
         $requestedStatus  = $data['status'] ?? null;
         unset($data['template_id']);
 
-        $project = Project::create($data);
-
-        // Required template — applyToProject() creates the workflow,
-        // clones the template's tasks, then auto-starts so the project's
-        // first task is open immediately after creation.
-        $template = WorkflowTemplate::findOrFail($templateId);
-        $template->applyToProject($project);
+        // Wrap project creation + template application together. If
+        // applyToProject throws partway (bad TSR ref, etc.), we don't want
+        // an orphaned project row with no workflow — that's exactly the
+        // half-set-up state the "template required" rule above was trying
+        // to prevent.
+        $project = DB::transaction(function () use ($data, $templateId) {
+            $project  = Project::create($data);
+            $template = WorkflowTemplate::findOrFail($templateId);
+            $template->applyToProject($project);
+            return $project;
+        });
 
         $project->refresh();
 

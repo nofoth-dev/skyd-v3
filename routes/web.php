@@ -60,6 +60,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/notifications',              [NotificationController::class, 'index'])->name('notifications.index');
     Route::post('/notifications/{id}/read',   [NotificationController::class, 'markRead'])->name('notifications.read');
     Route::post('/notifications/read-all',    [NotificationController::class, 'markAllRead'])->name('notifications.read-all');
+    Route::delete('/notifications/clear-read',[NotificationController::class, 'clearRead'])->name('notifications.clear-read');
+    Route::delete('/notifications/clear-all', [NotificationController::class, 'clearAll'])->name('notifications.clear-all');
+    Route::delete('/notifications/{id}',      [NotificationController::class, 'destroy'])->name('notifications.destroy');
 
     Route::apiResource('projects', ProjectController::class);
     Route::apiResource('clients',  ClientController::class);
