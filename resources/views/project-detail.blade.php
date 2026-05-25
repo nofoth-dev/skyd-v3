@@ -98,6 +98,27 @@
         'expect_hours'       => $t->expect_hours,
         'eligible_user_ids'  => $t->eligibleUsers->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
     ]);
+
+    // Expenses — Phase 8 MVP. Surfaced on the project detail so the
+    // accountant can record fuel/transport against this project without
+    // leaving the page. Read-gated to admin/PM/accountant; write-gated to
+    // accountant only (matches the payments split).
+    $canViewExpenses   = $me?->canViewExpenses()   ?? false;
+    $canManageExpenses = $me?->canManageExpenses() ?? false;
+    $expenseRows = $canViewExpenses
+        ? $project->expenses()->with('createdBy:id,name')->get()->map(fn ($e) => [
+            'id'               => $e->id,
+            'category'         => $e->category,
+            'amount'           => (float) $e->amount,
+            'currency'         => $e->currency,
+            'paid_at'          => optional($e->paid_at)->format('Y-m-d'),
+            'paid_to'          => $e->paid_to,
+            'reference_number' => $e->reference_number,
+            'notes'            => $e->notes,
+            'created_by'       => $e->createdBy?->name,
+        ])->values()
+        : collect();
+    $expenseTotal = $expenseRows->sum('amount');
 @endphp
 
 <x-layout heading="{{ $project->name }}" subheading="{{ $project->client?->name ?? 'No client' }} · LOD {{ $project->lod }} · Area {{ (int) $project->area === -1 ? '—' : $project->area }}">
@@ -118,7 +139,7 @@
                      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
                      // Priority changes recompute client hours; LOD/area only shift the actual Q chain. Either way the server has new numbers — reload to pick them up.
                      location.reload();
-                 } catch (e) { toast(e.message, "error"); this.saving = false; }
+                 } catch (e) { toast(e.message, 'error'); this.saving = false; }
              }
          }">
         <a href="{{ route('projects.page') }}" class="text-slate-500 hover:text-slate-700">← All projects</a>
@@ -298,7 +319,7 @@
                                         method: 'POST',
                                         headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }
                                     });
-                                    if (!res.ok) { toast((await res.json().catch(() => ({}))).message || 'Sync failed.', "error"); return; }
+                                    if (!res.ok) { toast((await res.json().catch(() => ({}))).message || 'Sync failed.', 'error'); return; }
                                     const body = await res.json();
                                     const parts = [];
                                     if (body.added_count  > 0) parts.push(`added ${body.added_count} task(s): ${body.added.map(t => t.name).join(', ')}`);
@@ -927,6 +948,222 @@
     {{-- Payments ledger lives only on /payments-page (accountant's workspace).
          Project detail intentionally does NOT render it so engineers / PMs
          opening a project don't see financial figures by default. --}}
+
+    {{-- ============ Expenses (Phase 8 MVP) ============
+         Money OUT for this specific project — fuel, taxi, site-visit cost.
+         Same access pattern as payments: admin/PM/accountant read; only the
+         accountant writes. We embed it on project-detail (not a standalone
+         /expenses page) because each row is project-tied and the accountant
+         is usually here when they record a reimbursement. --}}
+    @if($canViewExpenses)
+    <section class="mt-6"
+             x-data="projectExpenses({{ Js::from($expenseRows) }}, {{ Js::from($canManageExpenses) }}, {{ $project->id }})">
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+            <header class="px-5 py-4 border-b border-slate-100 flex items-center gap-3 flex-wrap">
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2">
+                        <div class="h-8 w-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
+                            <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m3 4h10a2 2 0 002-2v-6a2 2 0 00-2-2h-10a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+                        </div>
+                        <div>
+                            <h3 class="text-base font-semibold text-slate-800">Expenses</h3>
+                            <p class="text-xs text-slate-500">Project-tied money out — fuel, transport, supplier receipts.</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-right">
+                    <div class="text-[10px] uppercase tracking-widest text-slate-500">Total spent</div>
+                    <div class="text-lg font-bold tabular-nums text-rose-700">
+                        <span x-text="fmt(totalSpent())"></span>
+                        <span class="text-xs font-normal text-rose-500">OMR</span>
+                    </div>
+                </div>
+            </header>
+
+            {{-- Existing rows --}}
+            <div class="p-4 space-y-2.5">
+                <template x-if="rows.length === 0">
+                    <div class="text-center py-10 bg-slate-50 border border-dashed border-slate-200 rounded-2xl">
+                        <div class="text-sm font-medium text-slate-600">No expenses recorded yet.</div>
+                        <div class="text-xs text-slate-400 mt-1">
+                            <span x-show="canManage">Add the first one below.</span>
+                            <span x-show="!canManage">The accountant hasn't logged anything for this project.</span>
+                        </div>
+                    </div>
+                </template>
+
+                <template x-for="row in rows" :key="row.id">
+                    <article class="rounded-2xl border border-slate-200 bg-white flex items-stretch hover:border-slate-300 hover:shadow-sm transition"
+                             :class="row._saving && 'opacity-60'">
+                        <div class="w-1.5 shrink-0"
+                             :class="row.category === 'transport' ? 'bg-amber-400' : 'bg-slate-400'"></div>
+                        <div class="flex-1 p-3.5 flex items-start gap-4 flex-wrap">
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full"
+                                          :class="row.category === 'transport' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'"
+                                          x-text="row.category"></span>
+                                    <span class="font-medium text-sm text-slate-800" x-text="row.paid_to || '—'"></span>
+                                </div>
+                                <div class="mt-1.5 flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
+                                    <span class="inline-flex items-center gap-1" title="Paid on">
+                                        <svg class="h-3 w-3 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                        <span x-text="row.paid_at"></span>
+                                    </span>
+                                    <template x-if="row.reference_number">
+                                        <span class="inline-flex items-center gap-1" title="Reference">
+                                            <svg class="h-3 w-3 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                                            ref <span x-text="row.reference_number"></span>
+                                        </span>
+                                    </template>
+                                    <template x-if="row.created_by">
+                                        <span class="inline-flex items-center gap-1" title="Recorded by">
+                                            <svg class="h-3 w-3 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0"/></svg>
+                                            <span x-text="row.created_by"></span>
+                                        </span>
+                                    </template>
+                                </div>
+                                <template x-if="row.notes">
+                                    <p class="mt-1.5 text-[11px] text-slate-500 italic line-clamp-2" x-text="row.notes"></p>
+                                </template>
+                            </div>
+                            <div class="text-right shrink-0">
+                                <div class="text-[10px] uppercase tracking-widest text-slate-500">Amount</div>
+                                <div class="text-sm font-bold tabular-nums text-rose-700">
+                                    −<span x-text="fmt(row.amount)"></span>
+                                    <span class="text-[10px] font-normal text-slate-400" x-text="row.currency"></span>
+                                </div>
+                            </div>
+                            <div x-show="canManage" class="flex items-center gap-1 shrink-0">
+                                <button @click="remove(row)" class="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition" title="Delete expense">
+                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                    </article>
+                </template>
+            </div>
+
+            {{-- Add form — accountant only --}}
+            <div x-show="canManage" class="border-t border-slate-200 bg-slate-50/60 px-5 py-4">
+                <div class="text-[10px] uppercase tracking-widest text-slate-500 font-semibold mb-3">Add new expense</div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Category <span class="text-rose-500">*</span></label>
+                        <select x-model="draft.category"
+                                class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                            <option value="transport">transport (fuel / taxi / site visit)</option>
+                            <option value="other">other</option>
+                        </select>
+                        <p class="text-[10px] text-slate-400 mt-1">What kind of expense.</p>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Amount (OMR) <span class="text-rose-500">*</span></label>
+                        <input type="number" step="0.01" min="0.01" x-model.number="draft.amount" placeholder="0.00"
+                               class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 text-right tabular-nums focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        <p class="text-[10px] text-slate-400 mt-1">Total paid out.</p>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Paid on <span class="text-rose-500">*</span></label>
+                        <input type="date" x-model="draft.paid_at"
+                               class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        <p class="text-[10px] text-slate-400 mt-1">When the money went out.</p>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Paid to</label>
+                        <input x-model="draft.paid_to" placeholder="e.g. Ahmed (fuel)"
+                               class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        <p class="text-[10px] text-slate-400 mt-1">Employee or vendor name.</p>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mt-3">
+                    <div>
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Reference number</label>
+                        <input x-model="draft.reference_number" placeholder="invoice / receipt #"
+                               class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        <p class="text-[10px] text-slate-400 mt-1">Receipt or invoice number.</p>
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-[11px] font-medium text-slate-600 mb-1">Notes</label>
+                        <input x-model="draft.notes" placeholder="e.g. Site visit on 2026-05-20 — fuel reimbursement"
+                               class="w-full text-xs border-slate-300 rounded-lg px-2.5 py-1.5 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        <p class="text-[10px] text-slate-400 mt-1">Free-text context for the audit log.</p>
+                    </div>
+                </div>
+                <div class="flex justify-end mt-3">
+                    <button @click="add()"
+                            :disabled="!draft.amount || !draft.paid_at"
+                            class="text-xs font-semibold text-white bg-rose-500 hover:bg-rose-600 disabled:opacity-50 disabled:hover:bg-rose-500 rounded-lg px-4 py-2 shadow-sm transition">
+                        + Add expense
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <script>
+        function projectExpenses(initial, canManage, projectId) {
+            return {
+                rows: initial.map(r => ({ ...r, _saving: false })),
+                canManage: !!canManage,
+                projectId,
+                draft: { category: 'transport', amount: null, paid_at: new Date().toISOString().slice(0, 10), paid_to: '', reference_number: '', notes: '' },
+                csrf() { return document.querySelector('meta[name=csrf-token]').content; },
+                fmt(n) { return Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
+                totalSpent() { return this.rows.reduce((s, r) => s + Number(r.amount || 0), 0); },
+
+                async add() {
+                    try {
+                        const res = await fetch(`/projects/${this.projectId}/expenses`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                            body: JSON.stringify({
+                                category:         this.draft.category,
+                                amount:           this.draft.amount,
+                                paid_at:          this.draft.paid_at,
+                                paid_to:          this.draft.paid_to || null,
+                                reference_number: this.draft.reference_number || null,
+                                notes:            this.draft.notes || null,
+                            }),
+                        });
+                        if (!res.ok) {
+                            const body = await res.json().catch(() => ({}));
+                            const detail = body.errors ? Object.values(body.errors).flat().join(' ') : (body.message || 'failed');
+                            throw new Error(detail);
+                        }
+                        const fresh = await res.json();
+                        this.rows.unshift({
+                            id:               fresh.id,
+                            category:         fresh.category,
+                            amount:           Number(fresh.amount),
+                            currency:         fresh.currency,
+                            paid_at:          String(fresh.paid_at || '').slice(0, 10),
+                            paid_to:          fresh.paid_to,
+                            reference_number: fresh.reference_number,
+                            notes:            fresh.notes,
+                            created_by:       fresh.created_by?.name ?? null,
+                            _saving:          false,
+                        });
+                        // Reset draft but preserve today's date for quick consecutive entries.
+                        this.draft = { category: 'transport', amount: null, paid_at: new Date().toISOString().slice(0, 10), paid_to: '', reference_number: '', notes: '' };
+                    } catch (e) { toast(e.message, 'error'); }
+                },
+
+                async remove(row) {
+                    if (!confirm(`Delete this ${row.category} expense (${this.fmt(row.amount)} OMR)?`)) return;
+                    try {
+                        const res = await fetch(`/projects/${this.projectId}/expenses/${row.id}`, {
+                            method: 'DELETE',
+                            headers: { 'X-CSRF-TOKEN': this.csrf() },
+                        });
+                        if (!res.ok) throw new Error('failed');
+                        this.rows = this.rows.filter(r => r.id !== row.id);
+                    } catch (e) { toast(e.message, 'error'); }
+                },
+            };
+        }
+        </script>
+    </section>
+    @endif
 
     <script>
     function workflowPanel(initialRows, tsrs, employees, tsrEligibility, workflowId, lodAreaFactor) {

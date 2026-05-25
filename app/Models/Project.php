@@ -21,13 +21,16 @@ class Project extends Model
         'lod',
         'area',
         'priority',
+        'contract_value',   // accounting Phase 1
+        'currency',         // accounting Phase 1 (defaults OMR)
     ];
 
     protected $casts = [
-        'sign_date' => 'date',
-        'start_date' => 'date',
-        'area'       => 'integer',
-        'lod'        => 'integer',
+        'sign_date'      => 'date',
+        'start_date'     => 'date',
+        'area'           => 'integer',
+        'lod'            => 'integer',
+        'contract_value' => 'decimal:2',
     ];
 
     protected $attributes = [
@@ -87,36 +90,87 @@ class Project extends Model
         return $this->hasMany(Payment::class)->orderBy('sort_order')->orderBy('id');
     }
 
-    /**
-     * Aggregated financial state — kept derived so we never have to sync a
-     * column. Returns 'paid' once every payment row has a received_at, 'pending'
-     * otherwise. 'none' when the ledger is empty so the UI can distinguish
-     * "no instalments set up yet" from "instalments exist but unpaid".
-     */
-    public function financialStatus(): string
+    public function expenses(): HasMany
     {
-        $payments = $this->relationLoaded('payments') ? $this->payments : $this->payments()->get();
-
-        if ($payments->isEmpty()) {
-            return 'none';
-        }
-
-        return $payments->every(fn (Payment $p) => $p->received_at !== null) ? 'paid' : 'pending';
+        return $this->hasMany(Expense::class)->orderByDesc('paid_at')->orderByDesc('id');
     }
 
     /**
-     * Total billed (sum of every payment row's amount) and total received so
-     * far. Single helper so the index page and project detail don't drift.
+     * Total spent on this project. MVP — single number, no breakdown by
+     * category. Subtract from received in the project detail to surface a
+     * very rough net profit. Currency stays OMR firm-wide so a plain sum
+     * is meaningful.
+     */
+    public function expenseTotal(): float
+    {
+        $rows = $this->relationLoaded('expenses') ? $this->expenses : $this->expenses()->get();
+        return round((float) $rows->sum('amount'), 2);
+    }
+
+    /**
+     * Aggregated financial state — kept derived so we never have to sync a
+     * column. With Phase 1 (received_amount, partial payments) + Phase 4
+     * (adjustments), the rule is:
+     *
+     *   none    : ledger is empty
+     *   partial : at least one received row, but received < billed
+     *   paid    : received ≥ billed (after adjustments)
+     *   pending : has rows but nothing received
+     *
+     * Net adjustments (discounts + write-offs) reduce billed; refunds
+     * reduce received — see PaymentAdjustment for the sign rules.
+     */
+    public function financialStatus(): string
+    {
+        $totals = $this->paymentTotals();
+        if ($totals['count'] === 0) {
+            return 'none';
+        }
+        if ($totals['received'] >= $totals['billed'] && $totals['billed'] > 0) {
+            return 'paid';
+        }
+        if ($totals['received'] > 0) {
+            return 'partial';
+        }
+        return 'pending';
+    }
+
+    /**
+     * Billed / received / outstanding totals folded with adjustments.
+     * Billed = Σ payment.amount − Σ (discount + write_off)
+     * Received = Σ effective_received_amount − Σ refunds
+     *
+     * Single helper so /payments-page and project detail don't drift.
      */
     public function paymentTotals(): array
     {
-        $payments = $this->relationLoaded('payments') ? $this->payments : $this->payments()->get();
+        $payments = $this->relationLoaded('payments')
+            ? $this->payments
+            : $this->payments()->with('adjustments')->get();
+
+        $billed   = 0.0;
+        $received = 0.0;
+        $receivedCount = 0;
+
+        foreach ($payments as $p) {
+            $billed   += (float) $p->amount;
+            $received += $p->effectiveReceivedAmount();
+            if ($p->received_at !== null) $receivedCount++;
+
+            // Fold each row's adjustments into the right total.
+            $adjs = $p->relationLoaded('adjustments') ? $p->adjustments : $p->adjustments()->get();
+            foreach ($adjs as $a) {
+                $billed   += $a->signedBilledDelta();
+                $received += $a->signedReceivedDelta();
+            }
+        }
 
         return [
-            'billed'    => (float) $payments->sum('amount'),
-            'received'  => (float) $payments->where('received_at', '!=', null)->sum('amount'),
-            'count'     => $payments->count(),
-            'received_count' => $payments->whereNotNull('received_at')->count(),
+            'billed'         => round($billed, 2),
+            'received'       => round($received, 2),
+            'outstanding'    => round($billed - $received, 2),
+            'count'          => $payments->count(),
+            'received_count' => $receivedCount,
         ];
     }
 

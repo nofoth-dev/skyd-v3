@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Notifications\PaymentTaskOpenedNotification;
 use App\Notifications\TaskAssignedNotification;
 use App\Notifications\TaskOpenedNotification;
+use App\Notifications\TaskReadyToCloseNotification;
 use App\Services\FactorCalculator;
 use App\Services\TaskScheduler;
 use Illuminate\Support\Facades\Notification;
@@ -161,10 +162,32 @@ class WorkflowTask extends Model
             if ($workflow && $workflow->status !== 'pending') {
                 $task->openIfReady();
             }
+
+            // Phase 7 — Won Contract pct → auto-create payment.
+            // When a task's TSR name encodes a percentage (e.g. "Won Contract
+            // - 33", "Won Contract - 66", "Won Contract - 100"), and the
+            // project has a contract_value set, materialise the payment row
+            // immediately so the accountant doesn't have to type the same
+            // number the contract already specifies. Idempotent: skipped if
+            // a payment with the same label already exists.
+            $task->autoCreateContractPayment();
         });
 
         static::saved(function (WorkflowTask $task) {
             $changes = array_keys($task->getChanges());
+
+            // Phase 9 — ping admin/PM the moment the engineer (or, for
+            // payment tasks, the accountant via the WorkflowTaskController
+            // carve-out) marks employee_status='done' but the task's own
+            // workflow status is still open/in_progress. Without this the
+            // row sits silently waiting for someone to click "Mark phase
+            // done", blocking everything downstream in the DAG.
+            $employeeJustDone = in_array('employee_status', $changes, true)
+                && $task->employee_status === 'done'
+                && in_array($task->status, ['open', 'in_progress'], true);
+            if ($employeeJustDone) {
+                $task->notifyReadyToClose();
+            }
 
             // Two distinct notifications fire off assigned_to changes:
             //   1. TaskAssignedNotification — "you just got this task,
@@ -396,6 +419,76 @@ class WorkflowTask extends Model
         if ($recipients->isEmpty()) return;
 
         Notification::send($recipients, new PaymentTaskOpenedNotification($this));
+    }
+
+    /**
+     * Phase 7 — Won Contract → auto-create a payment row priced from the
+     * project's contract_value × the percentage encoded in the TSR name.
+     *
+     * Triggered from the `created` hook. Idempotent: a project already
+     * carrying a payment with the same label is left alone (avoids dupes
+     * on syncFromTemplate-driven repeat creation).
+     *
+     * If contract_value is null, this is a no-op — the accountant falls
+     * back to the manual entry path. Same goes for TSRs whose names don't
+     * match the "X%" pattern; only the "Won Contract - NN" family auto-
+     * generates.
+     */
+    public function autoCreateContractPayment(): void
+    {
+        $tsr = $this->tsr ?? $this->tsr()->first();
+        if (! $tsr) return;
+        if (strcasecmp((string) $tsr->method, 'Finance') !== 0) return;
+
+        // Extract a percentage from the TSR name. Matches "Won Contract -
+        // 33", "Won Contract - 66 ", etc. — robust to trailing space.
+        if (! preg_match('/(\d{1,3})\s*$/', (string) $tsr->name, $m)) return;
+        $pct = (int) $m[1];
+        if ($pct < 1 || $pct > 100) return;
+
+        $project = $this->workflow?->project ?? $this->workflow()->with('project')->first()?->project;
+        if (! $project) return;
+        $contractValue = (float) ($project->contract_value ?? 0);
+        if ($contractValue <= 0) return;
+
+        // Idempotency: skip if a payment with the same label already exists
+        // for this project (template sync / re-applied template).
+        if (\App\Models\Payment::where('project_id', $project->id)->where('label', $tsr->name)->exists()) {
+            return;
+        }
+
+        \App\Models\Payment::create([
+            'project_id'   => $project->id,
+            'label'        => $tsr->name,
+            'amount'       => round($contractValue * $pct / 100, 2),
+            'currency'     => $project->currency ?? 'OMR',
+            'vat_rate'     => 5,  // Oman default; accountant can adjust before receiving
+            'sort_order'   => (int) \App\Models\Payment::where('project_id', $project->id)->max('sort_order') + 1,
+            'notes'        => "Auto-generated from contract_value × {$pct}%.",
+        ]);
+    }
+
+    /**
+     * Phase 9 — admin/PM "you have a task ready to close" ping. Sent when
+     * employee_status hits 'done' on a task whose own status is still
+     * open/in_progress. Whoever holds admin or PM (primary or secondary
+     * role) gets the notification — that's the same audience the
+     * "Mark phase done" button is gated to.
+     */
+    public function notifyReadyToClose(): void
+    {
+        $this->loadMissing(['workflow.project.client', 'tsr']);
+
+        $recipients = \App\Models\User::query()
+            ->where(function ($q) {
+                $q->whereIn('role', ['admin', 'pm'])
+                  ->orWhereHas('secondaryRoles', fn ($r) => $r->whereIn('role', ['admin', 'pm']));
+            })
+            ->get();
+
+        if ($recipients->isEmpty()) return;
+
+        Notification::send($recipients, new TaskReadyToCloseNotification($this));
     }
 
     /**

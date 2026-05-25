@@ -3,6 +3,7 @@
 use App\Http\Controllers\AdHocTaskController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TsrController;
@@ -43,6 +44,7 @@ Route::middleware('auth')->group(function () {
     Route::view('/approvals',     'approvals')->name('approvals.page');
     Route::view('/employees',     'employees')->name('employees.page');
     Route::view('/payments-page', 'payments')->name('payments.page');
+    Route::view('/payments-page/aging', 'payments-aging')->name('payments.aging');
     Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
 
@@ -80,6 +82,19 @@ Route::middleware('auth')->group(function () {
     Route::patch('payments/{payment}', [PaymentController::class, 'update'])->name('payments.update');
     Route::delete('payments/{payment}',[PaymentController::class, 'destroy'])->name('payments.destroy');
     Route::post('payments/{payment}/mark-received', [PaymentController::class, 'markReceived'])->name('payments.mark-received');
+    // Phase 4 — adjustments on top of a frozen payment row.
+    Route::post('payments/{payment}/adjustments',  [PaymentController::class, 'storeAdjustment'])->name('payments.adjustments.store');
+    Route::delete('payment-adjustments/{adjustment}', [PaymentController::class, 'destroyAdjustment'])->name('payment-adjustments.destroy');
+    // Phase 3 UI — audit-log timeline for a single payment row.
+    Route::get('payments/{payment}/history', [PaymentController::class, 'history'])->name('payments.history');
+
+    // Expenses — project-tied money OUT. Read by admin/PM/accountant; only
+    // accountant writes. Routes are scoped under {project} so ExpenseController
+    // can guard cross-project access without an extra query.
+    Route::get('projects/{project}/expenses',                  [ExpenseController::class, 'index'])->name('projects.expenses.index');
+    Route::post('projects/{project}/expenses',                 [ExpenseController::class, 'store'])->name('projects.expenses.store');
+    Route::patch('projects/{project}/expenses/{expense}',      [ExpenseController::class, 'update'])->name('projects.expenses.update');
+    Route::delete('projects/{project}/expenses/{expense}',     [ExpenseController::class, 'destroy'])->name('projects.expenses.destroy');
 
     Route::apiResource('workflow-templates', WorkflowTemplateController::class)
         ->parameters(['workflow-templates' => 'template']);

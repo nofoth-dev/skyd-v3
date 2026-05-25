@@ -68,13 +68,18 @@ class PaymentController extends Controller
         $this->authorizeManage();
 
         $data = $request->validate([
-            'project_id' => ['required', 'exists:projects,id'],
-            'label'      => ['required', 'string', 'max:120'],
-            'amount'     => ['required', 'numeric', 'min:0'],
-            'currency'   => ['nullable', 'string', 'size:3'],
-            'due_date'   => ['nullable', 'date'],
-            'notes'      => ['nullable', 'string'],
-            'sort_order' => ['nullable', 'integer'],
+            'project_id'       => ['required', 'exists:projects,id'],
+            'label'            => ['required', 'string', 'max:120'],
+            'amount'           => ['required', 'numeric', 'min:0'],
+            'received_amount'  => ['nullable', 'numeric', 'min:0'],
+            'currency'         => ['nullable', 'string', 'size:3'],
+            'payment_method'   => ['nullable', Rule::in(['cash', 'bank', 'cheque', 'card', 'other'])],
+            'reference_number' => ['nullable', 'string', 'max:80'],
+            'receipt_number'   => ['nullable', 'string', 'max:80'],
+            'vat_rate'         => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'due_date'         => ['nullable', 'date'],
+            'notes'            => ['nullable', 'string'],
+            'sort_order'       => ['nullable', 'integer'],
         ]);
 
         // New rows default to the end of the project's ledger.
@@ -98,14 +103,41 @@ class PaymentController extends Controller
         $this->authorizeManage();
 
         $data = $request->validate([
-            'label'       => ['sometimes', 'string', 'max:120'],
-            'amount'      => ['sometimes', 'numeric', 'min:0'],
-            'currency'    => ['sometimes', 'string', 'size:3'],
-            'due_date'    => ['sometimes', 'nullable', 'date'],
-            'received_at' => ['sometimes', 'nullable', 'date'],
-            'notes'       => ['sometimes', 'nullable', 'string'],
-            'sort_order'  => ['sometimes', 'integer'],
+            'label'            => ['sometimes', 'string', 'max:120'],
+            'amount'           => ['sometimes', 'numeric', 'min:0'],
+            'received_amount'  => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            'currency'         => ['sometimes', 'string', 'size:3'],
+            'payment_method'   => ['sometimes', 'nullable', Rule::in(['cash', 'bank', 'cheque', 'card', 'other'])],
+            'reference_number' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'receipt_number'   => ['sometimes', 'nullable', 'string', 'max:80'],
+            'vat_rate'         => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
+            'due_date'         => ['sometimes', 'nullable', 'date'],
+            'received_at'      => ['sometimes', 'nullable', 'date'],
+            'notes'            => ['sometimes', 'nullable', 'string'],
+            'sort_order'       => ['sometimes', 'integer'],
         ]);
+
+        // Phase 5 — frozen after receipt. Once `received_at` is stamped,
+        // the money-bearing fields can't be edited directly: the accountant
+        // has to file an adjustment row (refund / discount / write_off) so
+        // the original receipt stays auditable. Sort order, notes, and
+        // unchecking received_at are still allowed.
+        $frozenFields = ['amount', 'received_amount', 'vat_rate', 'currency',
+                         'payment_method', 'reference_number', 'receipt_number'];
+        if ($payment->received_at !== null) {
+            $attemptingFrozenEdit = array_intersect($frozenFields, array_keys($data));
+            // Allow no-op writes (same value as currently stored) — the JS
+            // sometimes round-trips a field unchanged after another save.
+            $actualChanges = collect($attemptingFrozenEdit)
+                ->filter(fn ($f) => (string) $data[$f] !== (string) $payment->{$f})
+                ->all();
+            if (! empty($actualChanges)) {
+                return response()->json([
+                    'message' => 'This payment is received and frozen. File an adjustment (refund / discount / write_off) instead of editing the original.',
+                    'frozen_fields' => array_values($actualChanges),
+                ], 422);
+            }
+        }
 
         // received_at and the audit user move together. Clearing received_at
         // also clears the user; setting it (without an explicit audit) stamps
@@ -118,12 +150,23 @@ class PaymentController extends Controller
             }
         }
 
+        // Stamp who edited last for in-row audit visibility (the activity
+        // log captures the diff separately below).
+        if (! empty($data)) {
+            $data['last_edited_by_user_id'] = Auth::id();
+        }
+
         // Snapshot pre-update so the audit log can record the diff. Limited
         // to fields the form actually exposes — internal columns like
         // updated_at would create noise.
-        $before = $payment->only(['amount', 'currency', 'label', 'received_at', 'due_date', 'notes']);
+        $auditedFields = [
+            'amount', 'received_amount', 'currency', 'payment_method',
+            'reference_number', 'receipt_number', 'vat_rate',
+            'label', 'received_at', 'due_date', 'notes',
+        ];
+        $before = $payment->only($auditedFields);
         $payment->update($data);
-        $after  = $payment->fresh()->only(['amount', 'currency', 'label', 'received_at', 'due_date', 'notes']);
+        $after  = $payment->fresh()->only($auditedFields);
         $diff   = ActivityLogger::diff($before, $after);
         if (! empty($diff)) {
             ActivityLogger::log('payment.update', $payment, $diff,
@@ -161,6 +204,10 @@ class PaymentController extends Controller
             $payment->update([
                 'received_at'         => now(),
                 'received_by_user_id' => Auth::id(),
+                // Default to "full amount received" when marking via the
+                // quick button. Partial receipts go through the form
+                // where the accountant types received_amount explicitly.
+                'received_amount'     => $payment->received_amount ?? $payment->amount,
             ]);
 
             ActivityLogger::log('payment.mark_received', $payment, [
@@ -169,5 +216,73 @@ class PaymentController extends Controller
         }
 
         return response()->json($payment->fresh()->load(['receivedBy:id,name', 'project:id,name']));
+    }
+
+    /**
+     * Phase 4 — file an adjustment on top of a (frozen) payment row.
+     * Refunds, post-receipt discounts, write-offs all land here so the
+     * original receipt stays intact. Project::paymentTotals folds these
+     * into billed/received automatically.
+     */
+    public function storeAdjustment(Request $request, Payment $payment): JsonResponse
+    {
+        $this->authorizeManage();
+
+        $data = $request->validate([
+            'type'   => ['required', Rule::in(['refund', 'discount', 'write_off'])],
+            'amount' => ['required', 'numeric', 'min:0.01'],
+            'reason' => ['required', 'string', 'min:5', 'max:1000'],
+        ]);
+
+        $data['payment_id']         = $payment->id;
+        $data['created_by_user_id'] = Auth::id();
+
+        $adjustment = \App\Models\PaymentAdjustment::create($data);
+
+        ActivityLogger::log('payment.adjustment', $payment, [
+            'type'   => ['old' => null, 'new' => $adjustment->type],
+            'amount' => ['old' => null, 'new' => (float) $adjustment->amount],
+        ], $payment->project?->name . ' — ' . $payment->label . ' · ' . $adjustment->type);
+
+        return response()->json($adjustment->load('createdBy:id,name'), 201);
+    }
+
+    /**
+     * Phase 3 UI — return the activity-log timeline for a single payment.
+     * Read-only; admin/PM/accountant can view, mutation paths still gated.
+     * Used by the history pane in the payment row's expanded detail.
+     */
+    public function history(Payment $payment): JsonResponse
+    {
+        $this->authorizeView();
+
+        $entries = \Illuminate\Support\Facades\DB::table('activity_logs')
+            ->where('subject_type', Payment::class)
+            ->where('subject_id', $payment->id)
+            ->orderByDesc('created_at')
+            ->limit(50)
+            ->get(['id', 'actor_name', 'action', 'changes', 'created_at']);
+
+        return response()->json($entries->map(fn ($e) => [
+            'id'         => $e->id,
+            'actor'      => $e->actor_name,
+            'action'     => $e->action,
+            'changes'    => $e->changes ? json_decode($e->changes, true) : null,
+            'created_at' => $e->created_at,
+        ]));
+    }
+
+    public function destroyAdjustment(\App\Models\PaymentAdjustment $adjustment): JsonResponse
+    {
+        $this->authorizeManage();
+
+        $payment = $adjustment->payment;
+        ActivityLogger::log('payment.adjustment_delete', $payment, [
+            'type'   => ['old' => $adjustment->type,   'new' => null],
+            'amount' => ['old' => (float) $adjustment->amount, 'new' => null],
+        ], $payment?->project?->name . ' — ' . $payment?->label);
+
+        $adjustment->delete();
+        return response()->json(['ok' => true]);
     }
 }

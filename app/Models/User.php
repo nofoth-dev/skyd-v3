@@ -144,6 +144,22 @@ class User extends Authenticatable
     }
 
     /**
+     * Expense ledger access — tighter than payments by design. PM doesn't
+     * see the expense section: outgoings (fuel, supplier receipts) are not
+     * part of the PM's delivery workflow. Admin sees for oversight; only
+     * the accountant writes.
+     */
+    public function canViewExpenses(): bool
+    {
+        return $this->hasRole('admin', 'accountant');
+    }
+
+    public function canManageExpenses(): bool
+    {
+        return $this->hasRole('accountant');
+    }
+
+    /**
      * Read-only oversight of freelancer queues on /sheet. The freelancer
      * lead supervises the freelancer pool — they can flip between any
      * freelancer's queue (plus their own) to monitor delivery, but they

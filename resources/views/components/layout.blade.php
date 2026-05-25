@@ -422,6 +422,7 @@
                 if (k === 'case_request_decided')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
                 if (k === 'adhoc_assigned')         return '/extras';
                 if (k === 'payment_ready')          return '/payments-page';
+                if (k === 'task_ready_to_close')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
                 // Security pings (password reset by admin, user-delete
                 // cleanup notice) land on the bell only — no action page
                 // because there's nothing for the recipient to do beyond
@@ -455,6 +456,7 @@
                     case_request_created:  'Review',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'Approved' : 'Rejected',
                     payment_ready:         'Payment',
+                    task_ready_to_close:   'Ready',
                     password_reset:        'Security',
                     user_deleted:          'Cleanup',
                 }[k] || 'Note';
@@ -470,6 +472,7 @@
                     case_request_created:  'bg-violet-100 text-violet-700',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700',
                     payment_ready:         'bg-teal-100 text-teal-700',
+                    task_ready_to_close:   'bg-violet-100 text-violet-700',
                     password_reset:        'bg-rose-100 text-rose-700',
                     user_deleted:          'bg-slate-100 text-slate-700',
                 }[k] || 'bg-slate-100 text-slate-600';
@@ -485,6 +488,7 @@
                     case_request_created:  'bg-violet-500',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-500' : 'bg-rose-500',
                     payment_ready:         'bg-teal-500',
+                    task_ready_to_close:   'bg-violet-500',
                     password_reset:        'bg-rose-500',
                     user_deleted:          'bg-slate-500',
                 }[k] || 'bg-indigo-500';

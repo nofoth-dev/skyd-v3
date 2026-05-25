@@ -47,14 +47,14 @@ class ProjectController extends Controller
         $this->authorizeManager();
 
         $data = $request->validate([
-            'client_id'   => ['required', 'exists:clients,id'],
-            'name'        => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'status'      => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
-            'sign_date'   => ['nullable', 'date'],
-            'start_date'  => ['nullable', 'date'],
-            'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
-            'area'        => ['sometimes', 'integer', function ($attribute, $value, $fail) {
+            'client_id'      => ['required', 'exists:clients,id'],
+            'name'           => ['required', 'string', 'max:255'],
+            'description'    => ['nullable', 'string'],
+            'status'         => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            'sign_date'      => ['nullable', 'date'],
+            'start_date'     => ['nullable', 'date'],
+            'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
+            'area'           => ['sometimes', 'integer', function ($attribute, $value, $fail) {
                 // -1 is the documented "area doesn't apply" sentinel for
                 // consultancy / advisory projects. Anything else must be a
                 // positive square-meter figure.
@@ -62,12 +62,18 @@ class ProjectController extends Controller
                     $fail('Area must be at least 1 m² (or -1 to mark as not applicable).');
                 }
             }],
-            'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            // Contract value drives Phase 7 — Won Contract — 33/66/100 TSRs
+            // auto-create payment rows at apply-template time. Without it,
+            // those tasks materialise as normal Finance tasks and the
+            // accountant types the amount manually.
+            'contract_value' => ['nullable', 'numeric', 'min:0'],
+            'currency'       => ['nullable', 'string', 'size:3'],
             // Template is required at project creation now: blank-workflow
             // projects historically landed in a half-set-up "hold" state
             // with no tasks. Force callers to commit to a template up
             // front so the project lands with a workable workflow on day 1.
-            'template_id' => ['required', 'exists:workflow_templates,id'],
+            'template_id'    => ['required', 'exists:workflow_templates,id'],
         ]);
 
         $templateId       = $data['template_id'];
@@ -118,13 +124,13 @@ class ProjectController extends Controller
         $this->authorizeManager();
 
         $data = $request->validate([
-            'name'        => ['sometimes', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'status'      => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
-            'sign_date'   => ['nullable', 'date'],
-            'start_date'  => ['nullable', 'date'],
-            'lod'         => ['sometimes', Rule::in(['200', '300', '400'])],
-            'area'        => ['sometimes', 'integer', function ($attribute, $value, $fail) {
+            'name'           => ['sometimes', 'string', 'max:255'],
+            'description'    => ['nullable', 'string'],
+            'status'         => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            'sign_date'      => ['nullable', 'date'],
+            'start_date'     => ['nullable', 'date'],
+            'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
+            'area'           => ['sometimes', 'integer', function ($attribute, $value, $fail) {
                 // -1 is the documented "area doesn't apply" sentinel for
                 // consultancy / advisory projects. Anything else must be a
                 // positive square-meter figure.
@@ -132,8 +138,10 @@ class ProjectController extends Controller
                     $fail('Area must be at least 1 m² (or -1 to mark as not applicable).');
                 }
             }],
-            'priority'    => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
-            'client_id'   => ['sometimes', 'exists:clients,id'],
+            'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'client_id'      => ['sometimes', 'exists:clients,id'],
+            'contract_value' => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            'currency'       => ['sometimes', 'nullable', 'string', 'size:3'],
         ]);
 
         // Priority changes the *client-promised* hours stored on each task

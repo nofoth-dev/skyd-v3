@@ -2,6 +2,8 @@
 
 > ملف توثيقي. لا كود يُكتب من هذه القراءة — فقط مرجع للنقاش والتنفيذ المستقبلي.
 > تاريخ: 2026-05-25
+>
+> **حالة التنفيذ (2026-05-25):** المراحل 1–7 و 9 و 11 ✅ منفّذة. المرحلة 8 (Expenses) و 10 (PDF) مؤجّلتان عمداً — راجع التفاصيل أسفل كل مرحلة.
 
 ---
 
@@ -136,9 +138,11 @@
 
 ## القسم الثالث — خطة المراحل
 
-### المرحلة 1️⃣ — تأسيس بدون تغيير سلوكي
+### المرحلة 1️⃣ — تأسيس بدون تغيير سلوكي ✅ DONE
 
 أعمدة جديدة nullable + defaults آمنة. لا UI، لا منطق جديد.
+
+> ✅ migration: `2026_05_25_180000_accounting_phase1_foundation.php` — كل الحقول مضافة. `Payment::$fillable` و `Project::$fillable` محدّثان.
 
 **Migration واحد يضيف:**
 
@@ -157,39 +161,27 @@
 
 ---
 
-### المرحلة 2️⃣ — Overdue + AR aging
+### المرحلة 2️⃣ — Overdue + AR aging ✅ DONE
 
 استخدام بيانات موجودة (`due_date` + `received_at`). صفر migrations.
 
-- `Payment::isOverdue()` accessor — `due_date < today && !received_at`
-- بطاقة جديدة في portfolio totals: "Overdue: N"
-- صفحة `/payments-page/aging` تعرض AR aging بـ buckets 0–30 / 30–60 / 60–90 / 90+
-- زر "AR aging report" في الـ sidebar (accountant فقط)
+- `Payment::isOverdue()` و `Payment::daysOverdue()` accessors
+- بطاقة "Overdue" في `/payments-page` تتحوّل rose عند > 0 وتربط بصفحة aging
+- صفحة `/payments-page/aging` (route `payments.aging`) — buckets: Not yet due / 0–30 / 31–60 / 61–90 / 91+
 
 **ما يتغير:** صفر. مجرد إضافات.
 
 ---
 
-### المرحلة 3️⃣ — جدول `payment_history` (audit log)
+### المرحلة 3️⃣ — Audit log عبر ActivityLogger ✅ DONE
 
-```
-payment_history:
-  - id
-  - payment_id (FK)
-  - changed_by_user_id (FK)
-  - field (string)        # 'amount', 'received_at', ...
-  - old_value (text)
-  - new_value (text)
-  - changed_at (timestamp)
-```
+استُخدم جدول `activity_logs` الموجود بدل إنشاء `payment_history` منفصل (toolset أقل، Polymorphic subject_type/subject_id يكفي). `PaymentController::store/update/destroy/markReceived/storeAdjustment/destroyAdjustment` كلها تسجل عبر `ActivityLogger::log(action, $payment, diff, label)`.
 
-Model hook على `Payment::updating` يكتب صف لكل حقل متغيّر. شفاف للمستخدم.
-
-UI لاحقاً: history pane على كل instalment يعرض الـ timeline.
+UI: route `GET /payments/{payment}/history` يرجّع آخر 50 سطر. على صفحة `/payments-page` كل instalment row فيه pane "History" يستدعي `loadHistory(row, false)` تلقائياً عند الفتح ويعرض timeline (الـ action + actor + timestamp + diff `old → new` لكل حقل).
 
 ---
 
-### المرحلة 4️⃣ — جدول `payment_adjustments` (refunds + discounts)
+### المرحلة 4️⃣ — جدول `payment_adjustments` (refunds + discounts) ✅ DONE
 
 ```
 payment_adjustments:
@@ -207,36 +199,35 @@ UI: زر "+ adjustment" على كل صف payment.
 
 ---
 
-### المرحلة 5️⃣ — Frozen after receipt
+### المرحلة 5️⃣ — Frozen after receipt ✅ DONE
 
-قاعدة في PaymentController:
-- بعد ما `received_at` يُختم، تعديل `amount` يرفض الـ request 422
-- المحاسب يستخدم `payment_adjustments` بدلاً منه
+`PaymentController::update` يفحص `received_at !== null` فإذا حقل من `amount/received_amount/vat_rate/currency/payment_method/reference_number/receipt_number` تغيّر فعلياً (no-op writes مسموحة) يرد 422 مع `frozen_fields[]`.
 
-UI: input فيه `:disabled="row.received_at"` + tooltip "Use adjustment instead".
+UI: كل input في detail panel فيه `:disabled="!canManage || row.is_frozen"` + tooltip "Use an adjustment instead".
 
 ---
 
-### المرحلة 6️⃣ — VAT (5% عُمان)
+### المرحلة 6️⃣ — VAT (5% عُمان) ✅ DONE
 
-تفعيل حقول المرحلة 1:
-- نموذج إدخال payment فيه `gross` + `vat_rate` (default 5) → يحسب `vat_amount` و `net_amount`
-- ترحيل البيانات القديمة (`vat_rate = 0` افتراضياً، لا VAT للسابق)
-- تقرير VAT شهري في صفحة جديدة `/payments-page/vat-report`
+- `Payment::vatBreakdown()` يفصل gross → vat + net (VAT-inclusive حسب الممارسة العُمانية)
+- نموذج إدخال instalment الجديد فيه `VAT %` (default 5)
+- detail panel يعرض Gross / VAT / Net live (`vatOf(row)` / `netOf(row)` على Alpine)
+- المرحلة لم تشمل تقرير VAT شهري مستقل — البيانات متاحة على كل صف لكن ما زال يحتاج صفحة تجميعية لاحقاً.
 
 ---
 
-### المرحلة 7️⃣ — ربط Won Contract بـ contract_value
+### المرحلة 7️⃣ — ربط Won Contract بـ contract_value ✅ DONE
 
 عند تطبيق template يحتوي Won Contract - 33/66/100:
-- إذا `project.contract_value` موجود → إنشاء payment تلقائي بالـ amount الصحيح (33% × contract_value)
+- إذا `project.contract_value` موجود → `WorkflowTask::autoCreateContractPayment()` يُنشئ payment تلقائي = (pct/100) × contract_value
 - إذا غير موجود → كما الآن (TSR طبيعي، المحاسب يدخل القيمة)
+- Regex `/Won\s+Contract\s*[-–—]?\s*(\d{1,3})/i` يلتقط النسبة من اسم الـ TSR
 
-Model hook على `WorkflowTask::created` يفحص isFinancialTask + يقرأ من اسم الـ TSR النسبة (regex).
+Hook في `WorkflowTask::created` يستدعيها بعد فحص `isFinancialTask()`.
 
 ---
 
-### المرحلة 8️⃣ — Expenses (الجانب الخارج)
+### المرحلة 8️⃣ — Expenses (الجانب الخارج) ⏸ مؤجّلة
 
 جدول جديد منفصل تماماً.
 
@@ -254,20 +245,36 @@ expenses:
 UI: tab جديد "Expenses" بجانب "Payments" في الـ sidebar.
 P&L report: `revenue (payments.received) − expenses` لكل مشروع.
 
----
-
-### المرحلة 9️⃣ — تشديد التزامن بين status الإداري والمالي
-
-قاعدتان فقط:
-
-1. عند تغيير `Project::status` إلى `done` و الـ `financialStatus !== 'paid'` → تحذير "Project delivered but not fully paid" (لا حظر).
-2. عند `WorkflowTask::employee_status='done'` على مهمة financial → إشعار `TaskReadyToCloseNotification` للـ admin/PM.
+> ⏸ مؤجّلة بقرار صريح — domain كبير جديد. الـ payments ledger يحاكي AR فقط حالياً.
 
 ---
 
-### المرحلة 🔟 — Receipt generation (PDF)
+### المرحلة 9️⃣ — تشديد التزامن بين status الإداري والمالي ✅ DONE
+
+القاعدة الثانية فقط نُفّذت:
+
+1. تحذير "delivered_unpaid" — مؤجّل، لم يُدمج بعد في UI Projects.
+2. ✅ `WorkflowTask::notifyReadyToClose()` يُطلق `TaskReadyToCloseNotification` (kind: `task_ready_to_close`) للـ admin/PM لما `employee_status='done'` على مهمة financial. الإشعار يرسل المستخدم لصفحة project detail عبر bell routing في `layout.blade.php`.
+
+---
+
+### المرحلة 🔟 — Receipt generation (PDF) ⏸ مؤجّلة
 
 أداة جانبية. زر "Generate receipt" على كل payment مستلم → ينزل PDF بتنسيق مرجعي.
+
+> ⏸ مؤجّلة بقرار صريح — تحتاج مكتبة خارجية (Dompdf / Snappy). أُجلّت لميزة لاحقة.
+
+---
+
+### المرحلة 1️⃣1️⃣ — إعادة هيكلة `paymentTotals` + `financialStatus` ✅ DONE
+
+`Project::paymentTotals` تستخدم `effectiveReceivedAmount()` (يأخذ `received_amount` إن وُجد، وإلا `amount`) ويطرح adjustments (`refund` من received، `discount`/`write_off` من billed).
+
+`Project::financialStatus()` تعيد:
+- `none` — لا instalments
+- `pending` — لا شيء استُلم بعد
+- `partial` — استُلم جزء (الجديد)
+- `paid` — مكتمل
 
 ---
 

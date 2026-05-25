@@ -128,6 +128,13 @@
                                     <option value="declined">Declined</option>
                                 </select>
                             </div>
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-medium text-slate-600 mb-1">Contract value (OMR)</label>
+                                <input type="number" min="0" step="0.01" x-model.number="draft.contract_value"
+                                       placeholder="e.g. 25000"
+                                       class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition tabular-nums">
+                                <p class="text-[10px] text-slate-400 mt-1">Used by Won-Contract milestone tasks to auto-create payment rows (33% / 66% / 100% of this value). Leave blank if not yet agreed.</p>
+                            </div>
                         </div>
                     </section>
 
@@ -401,6 +408,10 @@
         const blank = () => ({
             name: '', client_id: '', status: 'in_progress',
             lod: '400', area: 400, sign_date: '', start_date: '',
+            // Accountant uses contract_value for Phase 7 (Won Contract pct
+            // auto-payments). Leave null when the deal value isn't known
+            // yet — the field stays optional.
+            contract_value: null,
             template_id: null,
         });
         return {
