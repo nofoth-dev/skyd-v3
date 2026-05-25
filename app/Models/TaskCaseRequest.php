@@ -56,6 +56,17 @@ class TaskCaseRequest extends Model
             // case (the engineer is otherwise locked out once they hit "done").
             $task->case = $this->to_case;
             $task->employee_status = 'to_do';
+
+            // If the task itself was closed (admin marked the phase done),
+            // the engineer still can't act on it after the case flip — the
+            // WorkflowTaskController::update path rejects locked/done. Bump
+            // it back to in_progress and clear the completion stamp so the
+            // re-work the engineer asked for is actually unblocked.
+            if ($task->status === 'done') {
+                $task->status = 'in_progress';
+                $task->completed_at = null;
+            }
+
             $task->save();
 
             $this->update([
@@ -75,12 +86,17 @@ class TaskCaseRequest extends Model
             throw new \DomainException('Request is not pending.');
         }
 
-        $this->update([
-            'status'      => 'rejected',
-            'reviewed_by' => $reviewer->id,
-            'review_note' => $note,
-            'reviewed_at' => now(),
-        ]);
+        // Approve uses a transaction; reject should match for consistency
+        // — the status flip and the audit fields are conceptually one
+        // event. Cheap insurance even though reject doesn't cascade today.
+        DB::transaction(function () use ($reviewer, $note) {
+            $this->update([
+                'status'      => 'rejected',
+                'reviewed_by' => $reviewer->id,
+                'review_note' => $note,
+                'reviewed_at' => now(),
+            ]);
+        });
 
         $this->notifyRequester();
     }

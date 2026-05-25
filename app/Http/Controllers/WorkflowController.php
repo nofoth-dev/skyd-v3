@@ -35,6 +35,9 @@ class WorkflowController extends Controller
 
     public function show(Workflow $workflow): JsonResponse
     {
+        if (! Auth::check()) {
+            throw new AuthorizationException('Auth required.');
+        }
         return response()->json(
             // workflow_tasks.parent_id was dropped — subtasks live in their
             // own table. Order by `order` only; parent_id no longer exists.

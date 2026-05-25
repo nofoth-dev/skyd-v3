@@ -20,7 +20,23 @@
         ->values();
 
     // One row per project; if a client has no projects, one row with empty project fields.
-    $clients = ClientModel::with(['projects.workflow.tasks'])->orderBy('name')->get();
+    //
+    // Light eager-load: clients + projects + the workflow shell only.
+    // Task aggregates (done / total / max delay) come from a single raw
+    // GROUP BY query keyed by project_id below — cheaper than pulling
+    // every task row just to count them and find the max delay.
+    $clients = ClientModel::with(['projects.workflow:id,project_id,status'])
+        ->orderBy('name')
+        ->get();
+
+    $projectTaskStats = \App\Models\WorkflowTask::query()
+        ->join('workflows', 'workflows.id', '=', 'workflow_tasks.workflow_id')
+        ->selectRaw('workflows.project_id as pid, count(*) as total, '
+            . "sum(case when workflow_tasks.status = 'done' then 1 else 0 end) as done, "
+            . 'max(workflow_tasks.delay_working_days) as max_delay')
+        ->groupBy('workflows.project_id')
+        ->get()
+        ->keyBy('pid');
 
     $rows = collect();
     $i = 0;
@@ -53,10 +69,10 @@
         }
 
         foreach ($c->projects->sortByDesc('created_at') as $p) {
-            $tasks = $p->workflow?->tasks ?? collect();
-            $done  = $tasks->where('status', 'done')->count();
-            $total = $tasks->count();
-            $maxDelay = $tasks->max('delay_working_days');
+            $stats    = $projectTaskStats->get($p->id);
+            $done     = (int) ($stats->done ?? 0);
+            $total    = (int) ($stats->total ?? 0);
+            $maxDelay = $stats?->max_delay;
             $rows->push([
                 'i'                 => ++$i,
                 'client_id'         => $c->id,

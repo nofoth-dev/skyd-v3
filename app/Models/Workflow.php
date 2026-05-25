@@ -119,6 +119,16 @@ class Workflow extends Model
 
     public function refreshCompletion(): void
     {
+        // Empty workflows shouldn't auto-flip to completed — that cascades
+        // into Project::status = 'done' via the saved hook, marking a
+        // project "Done" with literally zero recorded work. Require at
+        // least one task on the books before considering the workflow
+        // finished.
+        $taskCount = $this->tasks()->count();
+        if ($taskCount === 0) {
+            return;
+        }
+
         $hasOpen = $this->tasks()
             ->whereIn('status', ['locked', 'open', 'in_progress'])
             ->exists();
@@ -181,7 +191,13 @@ class Workflow extends Model
                     $report['reordered']++;
                 }
             } else {
-                // Missing — clone it in at the same template position.
+                // Missing — clone it in at the same template position. Start
+                // it `locked`: the DAG edges below (syncPrerequisitesFromTemplate)
+                // run after this loop, so opening here would short-circuit
+                // any prereqs the new task is supposed to wait on. The
+                // WorkflowTask::created hook calls openIfReady() once the
+                // workflow's already past 'pending', which is the right
+                // entry point — it honours prerequisites.
                 $created = WorkflowTask::create([
                     'workflow_id' => $this->id,
                     'tsr_id'      => $tt->tsr_id,
@@ -189,7 +205,7 @@ class Workflow extends Model
                     'description' => $tt->description,
                     'order'       => $position,
                     'case'        => 'Normal',
-                    'status'      => 'open',
+                    'status'      => 'locked',
                 ]);
                 $report['added'][] = $created;
             }
@@ -226,6 +242,14 @@ class Workflow extends Model
         // ("when A is done, B opens") never re-wires. We rebuild from the
         // template every time: it's the source of truth for structure.
         $report['edges_synced'] = $this->syncPrerequisitesFromTemplate($template);
+
+        // Now that DAG edges are in place, open every newly-added task whose
+        // prereqs are actually satisfied. Doing this here (instead of in
+        // WorkflowTask::created) means the openIfReady call sees the real
+        // prereq picture, not a half-built one.
+        foreach ($report['added'] as $created) {
+            $created->refresh()->openIfReady();
+        }
 
         return $report;
     }

@@ -20,8 +20,23 @@ class ProjectController extends Controller
         }
     }
 
+    /**
+     * Project list is admin/PM/BD-oversight territory plus the accountant
+     * (who needs the project picker on /payments-page). Engineers and
+     * freelancers see projects only via the views they're already gated
+     * for — keep the JSON endpoint behind the same wall.
+     */
+    private function authorizeReader(): void
+    {
+        $u = Auth::user();
+        if (! $u?->hasRole('admin', 'pm', 'business developer', 'accountant')) {
+            throw new AuthorizationException('Only admin, PM, business developer or accountant can list projects.');
+        }
+    }
+
     public function index(): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json(
             Project::with(['client', 'workflow'])->latest()->get()
         );
@@ -92,6 +107,7 @@ class ProjectController extends Controller
 
     public function show(Project $project): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json(
             $project->load(['client', 'workflow.tasks'])
         );

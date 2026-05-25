@@ -134,6 +134,18 @@
             {{ str_replace('_',' ', $project->status) }}
         </span>
 
+        {{-- Delivered-but-unpaid warning. Project marked done with a
+             non-paid ledger is a real business state (waiting on the final
+             instalment, etc.) but easy to forget — flag it inline so admin
+             knows there's still money outstanding before they archive. --}}
+        @if($project->status === 'done' && $project->financialStatus() !== 'paid' && $project->financialStatus() !== 'none')
+            <span class="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] uppercase tracking-wide ring-1 ring-amber-200"
+                  title="Project marked done but the payment ledger is still pending. Check /payments-page.">
+                <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+                unpaid
+            </span>
+        @endif
+
         {{-- Priority compresses client-expected hours: standard 100% / priority 80% / critical 65%. --}}
         <span class="text-slate-300">/</span>
         <label class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-slate-500">

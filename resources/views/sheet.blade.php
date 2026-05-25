@@ -360,7 +360,7 @@
                         <th class="px-2 py-2 text-left font-medium bg-amber-50">J · Assigned</th>
                         <th class="px-2 py-2 text-right font-medium bg-amber-50" title="Client-promised hours: TSR base × case × priority. LOD and area do NOT affect this — they only stretch the actual Q chain.">K · Client h</th>
                         <th class="px-2 py-2 text-right font-medium" title="Actual hours = K × LOD × area × employee factor. Read-only.">Actual h</th>
-                        <th class="px-2 py-2 text-right font-medium bg-violet-50" title="KPI Point per master-sheet formula: Baseline × 4 × [1 + (Area − 400)/800] × case factor (Edit 0.35 · Re-design 0.80). Subtasks inherit the parent task's KPI.">O · KPI</th>
+                        <th class="px-2 py-2 text-right font-medium bg-violet-50" title="KPI Point: Baseline × 4 × [1 + (Area − 400)/800] × TSR.factor × case (Normal 1.00 · Edit 0.27 · Redesign 0.79). Subtasks inherit the parent task's KPI.">O · KPI</th>
                         <th class="px-2 py-2 text-right font-medium bg-violet-50" title="Expected Time = KPI ÷ 4 (8h fallback when KPI is empty/leave).">L · Expected h</th>
                         <th class="px-2 py-2 text-left font-medium" title="Client-promised finish = assigned date + K. Fixed against LOD/area; only priority moves it.">P · Client expec.</th>
                         <th class="px-2 py-2 text-left font-medium" title="Actual employee finish = chain start + K × LOD × area × employee factor.">Q · Expected</th>

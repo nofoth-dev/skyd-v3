@@ -103,6 +103,13 @@ class WorkflowTask extends Model
         // Engineers/admins never add subtasks by hand in the workflow.
         static::created(function (WorkflowTask $task) {
             if ($task->tsr_id) {
+                // Match the parent's current status: if the parent is
+                // already in_progress / open when the subtask spawns
+                // (e.g. mid-workflow append), the subtask should join
+                // it at the same level, not sit locked behind nothing.
+                $parentLive = in_array($task->status, ['open', 'in_progress'], true);
+                $subStatus  = $parentLive ? 'open' : 'locked';
+
                 $subtaskTsrs = Tsr::where('parent_tsr_id', $task->tsr_id)
                     ->where('kind', 'subtask')
                     ->orderBy('name')
@@ -113,7 +120,7 @@ class WorkflowTask extends Model
                         'tsr_id'  => $stsr->id,
                         'name'    => $stsr->name,
                         'order'   => $i,
-                        'status'  => 'locked',
+                        'status'  => $subStatus,
                     ]);
                 }
             }
@@ -169,6 +176,15 @@ class WorkflowTask extends Model
 
             $scheduler = TaskScheduler::fromConfig();
             $scheduler->recompute($task);
+
+            // When the task moves between engineers (A → B), BOTH queues
+            // need a recompute: B has a new entry in their chain, but A has
+            // a hole — their downstream tasks' Q values were calculated
+            // assuming this row was still in front of them.
+            $oldAssignee = $task->getOriginal('assigned_to');
+            if ($oldAssignee && (int) $oldAssignee !== (int) $task->assigned_to) {
+                $scheduler->recomputeAssigneeQueue((int) $oldAssignee);
+            }
 
             if ($task->assigned_to) {
                 $scheduler->recomputeAssigneeQueue($task->assigned_to);
@@ -235,8 +251,14 @@ class WorkflowTask extends Model
      */
     public function isReady(): bool
     {
+        // "Settled" statuses count as the prereq being out of the way: done
+        // (work completed) and skipped (work explicitly bypassed). Without
+        // including skipped here, marking a task `skipped` permanently
+        // wedges everything downstream of it in `locked`.
+        $settled = ['done', 'skipped'];
+
         if ($this->prerequisites()->exists()) {
-            return ! $this->prerequisites()->where('status', '!=', 'done')->exists();
+            return ! $this->prerequisites()->whereNotIn('status', $settled)->exists();
         }
 
         $previous = static::where('workflow_id', $this->workflow_id)
@@ -251,7 +273,7 @@ class WorkflowTask extends Model
             ->orderByDesc('id')
             ->first();
 
-        return ! $previous || $previous->status === 'done';
+        return ! $previous || in_array($previous->status, $settled, true);
     }
 
     public function openIfReady(): bool

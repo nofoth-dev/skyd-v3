@@ -26,6 +26,11 @@ class WorkflowTemplateController extends Controller
 
     public function index(): JsonResponse
     {
+        // Read open to any authenticated user — engineers see the dropdown
+        // when starting a project, accountant references it on payments.
+        if (! Auth::check()) {
+            throw new AuthorizationException('Auth required.');
+        }
         return response()->json(
             WorkflowTemplate::with('tasks.tsr')->orderBy('name')->get()
         );
@@ -45,6 +50,9 @@ class WorkflowTemplateController extends Controller
 
     public function show(WorkflowTemplate $template): JsonResponse
     {
+        if (! Auth::check()) {
+            throw new AuthorizationException('Auth required.');
+        }
         return response()->json($template->load('tasks.tsr'));
     }
 

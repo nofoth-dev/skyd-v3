@@ -19,7 +19,9 @@ use Illuminate\Support\Facades\Route;
 // Guest
 Route::middleware('guest')->group(function () {
     Route::get('/login',  [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/login', [AuthController::class, 'login']);
+    // Throttle: 5 attempts per minute per IP. Small enough to defeat brute
+    // force (we have ~10 known users) while not blocking real typos.
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
 });
 
 Route::post('/logout', [AuthController::class, 'logout'])

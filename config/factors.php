@@ -53,18 +53,23 @@ return [
     ],
 
     /*
-     * KPI Point — column O in Eman's master sheet.
+     * KPI Point — column O in Eman's master sheet, plus the firm-side
+     * extension that drops case (edit/redesign) into the formula so engineer
+     * scoring tracks the reduced K when scope shrinks.
      *
      *   KPI = (Baseline × kpi_scale)
      *         × [ 1 + (Area − area_baseline) / area_span ]
-     *         × TSR.factor          (column H, defaults to 1.0)
+     *         × TSR.factor          (column H on the sheet, defaults to 1.0)
+     *         × case                (4-rule factor — see 'case' block above)
      *
      *   Expected Time (column L) = KPI / kpi_scale  (defaults to fallback_hours
-     *     when KPI is null/leave).
+     *     when KPI is null / TSR method is "leave").
      *
-     * The "Base line Time(400)" column on each TSR is `tsrs.expect_hours`.
-     * Task-level case (edit/redesign) is intentionally NOT in this formula —
-     * the sheet only applies case to K (client hours), not to KPI scoring.
+     * Baseline = `tsrs.expect_hours` (the "Base line Time(400)" sheet column).
+     * The case multiplier is an extension on top of the bare sheet formula —
+     * the sheet itself uses only TSR.factor. See FactorCalculator::kpiPoint
+     * for the matching edge cases (area = -1 sentinel, area = null fallback,
+     * method = leave).
      */
     'kpi' => [
         'scale'          => 4,    // KPI Point = hours × 4

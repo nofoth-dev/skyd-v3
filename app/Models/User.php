@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\DB;
 
 #[Fillable(['name', 'email', 'password', 'role', 'is_blocked'])]
 #[Hidden(['password', 'remember_token'])]
@@ -88,13 +89,21 @@ class User extends Authenticatable
         $primary = $roles[0];
         $extras  = array_slice($roles, 1);
 
-        $this->role = $primary;
-        $this->save();
+        // All three writes (primary role, drop old secondaries, insert new
+        // secondaries) belong to one logical "set this user's roles" event.
+        // Without the transaction, a partial failure (e.g. unique violation
+        // on a stray UserRole row) would leave the user with the new
+        // primary but no secondaries — an unintended state that's hard to
+        // diagnose because it looks like a successful update from the UI.
+        DB::transaction(function () use ($primary, $extras) {
+            $this->role = $primary;
+            $this->save();
 
-        $this->secondaryRoles()->delete();
-        foreach ($extras as $r) {
-            $this->secondaryRoles()->create(['role' => $r]);
-        }
+            $this->secondaryRoles()->delete();
+            foreach ($extras as $r) {
+                $this->secondaryRoles()->create(['role' => $r]);
+            }
+        });
     }
 
     public function isAdmin(): bool

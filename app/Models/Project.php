@@ -45,8 +45,19 @@ class Project extends Model
         // are no tasks to run. Snap unsupported transitions to `hold`
         // (the standby state) and let Workflow::saved promote it later.
         static::saving(function (Project $project) {
+            // Early-exit if the status didn't just change. Save events fire
+            // for every field, but the workflow-existence check only matters
+            // when status transitioned into one of the workflow-requiring
+            // states this turn. Saves the extra `Workflow::exists()` query
+            // on every name/description/lod update.
+            //
+            // INSERTs always run the check: isDirty('status') returns false
+            // when the incoming value matches the model's $attributes
+            // default ('in_progress'), but a freshly-created project with no
+            // workflow is exactly the state we need to snap down to 'hold'.
+            $statusChanged = ! $project->exists || $project->isDirty('status');
             $needsWorkflow = in_array($project->status, ['in_progress', 'done', 'issues'], true);
-            if (! $needsWorkflow) {
+            if (! $statusChanged || ! $needsWorkflow) {
                 return;
             }
             // Workflow may not exist yet on INSERT, or may have just been

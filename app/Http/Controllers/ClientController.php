@@ -19,8 +19,23 @@ class ClientController extends Controller
         }
     }
 
+    /**
+     * Reading the client roster is OK for anyone who can manage projects
+     * (BD picks who to pitch, accountant cross-references invoices).
+     * Engineers/freelancers see clients only through the project shell
+     * they're working on, not the raw roster.
+     */
+    private function authorizeReader(): void
+    {
+        $u = Auth::user();
+        if (! $u?->hasRole('admin', 'pm', 'business developer', 'accountant')) {
+            throw new AuthorizationException('Only admin, PM, BD or accountant can list clients.');
+        }
+    }
+
     public function index(): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json(
             client::withCount('projects')->latest()->get()
         );
@@ -43,6 +58,7 @@ class ClientController extends Controller
 
     public function show(client $client): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json($client->load('projects'));
     }
 

@@ -43,6 +43,35 @@ class WorkflowTaskController extends Controller
         }
     }
 
+    /**
+     * Workflow tasks are *engineering* work — limit assignees to roles that
+     * actually do that work. Without this, an admin could accidentally drop
+     * a task onto a business developer or accountant and the row would just
+     * sit there forever because that user has no /sheet view to act on it.
+     * Payment-method tasks are exempt: those are explicitly accountant work.
+     */
+    private function assertAssigneeRoleFits(?int $assigneeId, ?int $tsrId): void
+    {
+        if (! $assigneeId) {
+            return;
+        }
+        $user = \App\Models\User::with('secondaryRoles')->find($assigneeId);
+        if (! $user) return;
+
+        // Payment-method tasks: accountant is allowed and natural.
+        $tsr = $tsrId ? Tsr::find($tsrId) : null;
+        $isFinance = $tsr && strcasecmp((string) $tsr->method, 'Finance') === 0;
+        $allowed = $isFinance
+            ? ['engineer', 'freelancer', 'pm', 'admin', 'accountant']
+            : ['engineer', 'freelancer', 'pm', 'admin'];
+
+        if (! $user->hasRole(...$allowed)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assigned_to' => "{$user->name} ({$user->role}) can't own a workflow task. Pick an engineer, freelancer or PM" . ($isFinance ? ' (or accountant for Finance-method tasks)' : '') . '.',
+            ]);
+        }
+    }
+
     public function store(Request $request, Workflow $workflow): JsonResponse
     {
         if (! $this->canManageWorkflow()) {
@@ -70,6 +99,10 @@ class WorkflowTaskController extends Controller
         // admin can wire an ineligible assignee at creation, and only finds
         // out on the next edit.
         $this->assertAssigneeEligible(
+            $data['assigned_to'] ?? null,
+            $data['tsr_id'] ?? null
+        );
+        $this->assertAssigneeRoleFits(
             $data['assigned_to'] ?? null,
             $data['tsr_id'] ?? null
         );
@@ -155,6 +188,7 @@ class WorkflowTaskController extends Controller
         $newAssignee = array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $task->assigned_to;
         $newTsrId    = array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $task->tsr_id;
         $this->assertAssigneeEligible($newAssignee, $newTsrId);
+        $this->assertAssigneeRoleFits($newAssignee, $newTsrId);
 
         $task->update($data);
 
@@ -225,28 +259,42 @@ class WorkflowTaskController extends Controller
     /**
      * Cycle check: walking forward from any proposed prereq, can we reach
      * the task we're about to attach them to? If yes, the edge closes a loop.
+     *
+     * Preloads the whole DAG of this workflow into an in-memory adjacency
+     * map (`task_id → [dependent_ids]`). Before the optimisation each BFS
+     * hop fired its own SQL — pathological for tightly-connected DAGs.
      */
     private function wouldCreateCycle(WorkflowTask $task, array $prereqIds): bool
     {
         if (empty($prereqIds)) {
             return false;
         }
-        // BFS forward through dependents() starting from each prereq.
+
+        // adjacency = task_id → list of dependents (downstream tasks).
+        // Edge is stored as (task_id, depends_on_task_id) in the pivot, so
+        // "what does X unlock?" = rows where depends_on_task_id = X.
+        $adjacency = [];
+        \Illuminate\Support\Facades\DB::table('workflow_task_dependencies')
+            ->join('workflow_tasks', 'workflow_tasks.id', '=', 'workflow_task_dependencies.task_id')
+            ->where('workflow_tasks.workflow_id', $task->workflow_id)
+            ->select('workflow_task_dependencies.task_id as task_id',
+                     'workflow_task_dependencies.depends_on_task_id as upstream_id')
+            ->get()
+            ->each(function ($row) use (&$adjacency) {
+                $adjacency[(int) $row->upstream_id][] = (int) $row->task_id;
+            });
+
         $visited = [];
         $queue   = $prereqIds;
         while (! empty($queue)) {
-            $current = array_shift($queue);
+            $current = (int) array_shift($queue);
             if (isset($visited[$current])) continue;
             $visited[$current] = true;
-            if ($current === $task->id) {
+            if ($current === (int) $task->id) {
                 return true;
             }
-            $next = WorkflowTask::find($current)
-                ?->dependents()
-                ->pluck('workflow_tasks.id')
-                ->all() ?? [];
-            foreach ($next as $n) {
-                if (! isset($visited[$n])) $queue[] = (int) $n;
+            foreach ($adjacency[$current] ?? [] as $n) {
+                if (! isset($visited[$n])) $queue[] = $n;
             }
         }
         return false;

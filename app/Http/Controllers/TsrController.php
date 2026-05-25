@@ -21,8 +21,22 @@ class TsrController extends Controller
         }
     }
 
+    /**
+     * TSR catalog reads: admin/PM use it to manage, the rest (engineer,
+     * freelancer, BD, accountant) use it for the task dropdown on /sheet
+     * and the eligibility chips. Open to every authenticated user — but
+     * still behind auth, not anonymous.
+     */
+    private function authorizeReader(): void
+    {
+        if (! Auth::check()) {
+            throw new AuthorizationException('Auth required.');
+        }
+    }
+
     public function index(): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json(Tsr::with('eligibleUsers:id,name,role')->orderBy('name')->get());
     }
 
@@ -76,6 +90,7 @@ class TsrController extends Controller
 
     public function show(Tsr $tsr): JsonResponse
     {
+        $this->authorizeReader();
         return response()->json($tsr->load('eligibleUsers:id,name,role'));
     }
 
@@ -150,6 +165,11 @@ class TsrController extends Controller
      * under the matching main WorkflowTask in its workflow. If the new
      * parent main task doesn't exist in that workflow, the subtask is
      * detached (deleted) — it has no rightful home.
+     *
+     * Batch-loaded: gather all affected workflows, then resolve every
+     * potential new parent in one query keyed by workflow_id. Without this,
+     * a TSR reparent across N workflows fired N queries inside the each()
+     * loop.
      */
     private function reparentLiveSubtasks(Tsr $subtaskTsr): void
     {
@@ -159,42 +179,51 @@ class TsrController extends Controller
             return;
         }
 
-        Subtask::with('parent:id,workflow_id')
+        $subs = Subtask::with('parent:id,workflow_id')
             ->where('tsr_id', $subtaskTsr->id)
+            ->get();
+        if ($subs->isEmpty()) return;
+
+        // One query: every candidate new parent across every workflow that
+        // currently has a stranded subtask. Keyed by workflow_id for O(1)
+        // lookup inside the loop.
+        $workflowIds = $subs->pluck('parent.workflow_id')->filter()->unique()->all();
+        $newParents = WorkflowTask::whereIn('workflow_id', $workflowIds)
+            ->where('tsr_id', $subtaskTsr->parent_tsr_id)
             ->get()
-            ->each(function (Subtask $sub) use ($subtaskTsr) {
-                $workflowId = $sub->parent?->workflow_id;
-                if (! $workflowId) {
-                    $sub->delete();
-                    return;
-                }
-                $newParent = WorkflowTask::where('workflow_id', $workflowId)
-                    ->where('tsr_id', $subtaskTsr->parent_tsr_id)
-                    ->first();
+            ->keyBy('workflow_id');
 
-                if ($newParent) {
-                    $sub->update(['task_id' => $newParent->id]);
+        foreach ($subs as $sub) {
+            $workflowId = $sub->parent?->workflow_id;
+            if (! $workflowId) {
+                $sub->delete();
+                continue;
+            }
+            $newParent = $newParents->get($workflowId);
+            if (! $newParent) {
+                $sub->delete();
+                continue;
+            }
 
-                    // Align the subtask's status with its new parent's:
-                    //  - parent open / in_progress AND subtask locked
-                    //    → open the subtask + notify the assignee.
-                    //  - parent done AND subtask not done → bump parent
-                    //    back to in_progress (invariant: all subs done first).
-                    $sub->refresh();
-                    if (in_array($newParent->status, ['open', 'in_progress'], true)
-                        && $sub->status === 'locked') {
-                        $sub->open();
-                    }
-                    if ($newParent->status === 'done' && $sub->status !== 'done') {
-                        $newParent->update([
-                            'status'       => 'in_progress',
-                            'completed_at' => null,
-                        ]);
-                    }
-                } else {
-                    $sub->delete();
-                }
-            });
+            $sub->update(['task_id' => $newParent->id]);
+
+            // Align the subtask's status with its new parent's:
+            //  - parent open / in_progress AND subtask locked
+            //    → open the subtask + notify the assignee.
+            //  - parent done AND subtask not done → bump parent
+            //    back to in_progress (invariant: all subs done first).
+            $sub->refresh();
+            if (in_array($newParent->status, ['open', 'in_progress'], true)
+                && $sub->status === 'locked') {
+                $sub->open();
+            }
+            if ($newParent->status === 'done' && $sub->status !== 'done') {
+                $newParent->update([
+                    'status'       => 'in_progress',
+                    'completed_at' => null,
+                ]);
+            }
+        }
     }
 
     public function destroy(Tsr $tsr): JsonResponse
