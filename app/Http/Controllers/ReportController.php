@@ -52,10 +52,13 @@ class ReportController extends Controller
             'projects'     => $this->projectHealth(),
             'caseRequests' => $this->caseRequestStats($range),
 
-            // historical roll-ups (not period-bounded — they grade lifetime)
-            'employees'    => $this->employeePerformance(),
+            // Period-bounded too (used to be unbounded "lifetime" loads —
+            // for a multi-year firm those queries pulled tens of thousands
+            // of task rows on every report view). Bounded keeps the report
+            // honest to the filter chip + caps query weight.
+            'employees'    => $this->employeePerformance($range),
             'topDelays'    => $this->topDelayedTasks(),
-            'tsrOverruns'  => $this->tsrOverruns(),
+            'tsrOverruns'  => $this->tsrOverruns($range),
         ]);
     }
 
@@ -239,16 +242,22 @@ class ReportController extends Controller
 
         $bucket = $span > 60 ? 'week' : 'day';
 
+        // Bucket Carbon-side so the report is portable across MySQL /
+        // Postgres / SQLite. The window is bounded by [$from, $to] and a
+        // workflow task is light to pluck (just the date column), so the
+        // in-PHP grouping doesn't dominate cost.
         $createdRows = WorkflowTask::query()
             ->whereBetween('created_at', [$from, $to])
-            ->selectRaw('DATE(created_at) as d, count(*) as c')
-            ->groupBy('d')->pluck('c', 'd');
+            ->pluck('created_at')
+            ->groupBy(fn ($d) => CarbonImmutable::parse($d)->format('Y-m-d'))
+            ->map(fn ($g) => $g->count());
 
         $doneRows = WorkflowTask::query()
             ->where('status', 'done')
             ->whereBetween('completed_at', [$from, $to])
-            ->selectRaw('DATE(completed_at) as d, count(*) as c')
-            ->groupBy('d')->pluck('c', 'd');
+            ->pluck('completed_at')
+            ->groupBy(fn ($d) => CarbonImmutable::parse($d)->format('Y-m-d'))
+            ->map(fn ($g) => $g->count());
 
         $points = [];
         if ($bucket === 'day') {
@@ -435,21 +444,42 @@ class ReportController extends Controller
      * Active project roll-up. Tasks done / total, max delay (worst row in
      * the project), avg delay, status. Sorted by overdue count desc so the
      * worst projects bubble up.
+     *
+     * Light query shape: a single aggregate over workflow_tasks keyed by
+     * project_id replaces the old `Project::with('workflow.tasks')` that
+     * pulled every task row for every active project. With 50 projects ×
+     * 28 tasks, the previous shape dragged ~1,400 rows; now it's 2 queries
+     * total (projects + the aggregate).
      */
     private function projectHealth(): Collection
     {
         $projects = Project::query()
             ->whereIn('status', ['in_progress', 'issues', 'hold'])
-            ->with(['client:id,name', 'workflow.tasks:id,workflow_id,status,delay_working_days,expected_hours'])
+            ->with(['client:id,name'])
             ->get(['id', 'name', 'client_id', 'status', 'priority', 'area', 'lod']);
 
-        return $projects->map(function ($p) {
-            $tasks = $p->workflow?->tasks ?? collect();
-            $total = $tasks->count();
-            $done  = $tasks->where('status', 'done')->count();
-            $delays = $tasks->pluck('delay_working_days')->filter(fn ($d) => $d !== null);
-            $overdue = $delays->filter(fn ($d) => (float) $d > 0);
-            $hours = (float) $tasks->sum('expected_hours');
+        if ($projects->isEmpty()) {
+            return $projects;
+        }
+
+        $stats = WorkflowTask::query()
+            ->join('workflows', 'workflows.id', '=', 'workflow_tasks.workflow_id')
+            ->whereIn('workflows.project_id', $projects->pluck('id'))
+            ->selectRaw('workflows.project_id as pid, '
+                . 'count(*) as total, '
+                . "sum(case when workflow_tasks.status = 'done' then 1 else 0 end) as done, "
+                . 'sum(case when workflow_tasks.delay_working_days > 0 then 1 else 0 end) as overdue, '
+                . 'max(workflow_tasks.delay_working_days) as max_delay, '
+                . 'avg(workflow_tasks.delay_working_days) as avg_delay, '
+                . 'sum(workflow_tasks.expected_hours) as hours')
+            ->groupBy('workflows.project_id')
+            ->get()
+            ->keyBy('pid');
+
+        return $projects->map(function ($p) use ($stats) {
+            $s     = $stats->get($p->id);
+            $total = (int) ($s->total ?? 0);
+            $done  = (int) ($s->done ?? 0);
             return [
                 'id'         => (int) $p->id,
                 'name'       => $p->name,
@@ -461,10 +491,10 @@ class ReportController extends Controller
                 'total'      => $total,
                 'done'       => $done,
                 'progress'   => $total > 0 ? round($done / $total * 100) : 0,
-                'overdue'    => $overdue->count(),
-                'max_delay'  => $overdue->count() ? (float) $overdue->max() : 0.0,
-                'avg_delay'  => $delays->count() ? round($delays->avg(), 2) : null,
-                'hours'      => round($hours, 1),
+                'overdue'    => (int) ($s->overdue ?? 0),
+                'max_delay'  => (float) ($s->max_delay ?? 0),
+                'avg_delay'  => $s && $s->avg_delay !== null ? round((float) $s->avg_delay, 2) : null,
+                'hours'      => round((float) ($s->hours ?? 0), 1),
             ];
         })
         ->sortByDesc(fn ($r) => [$r['overdue'], $r['max_delay']])
@@ -585,11 +615,18 @@ class ReportController extends Controller
      * main tasks (subtasks inherit the parent's KPI, so adding subtask rows
      * would double-count — see CLAUDE.md). Delay metrics use the persisted
      * `delay_working_days` field that the scheduler writes on save.
+     *
+     * Bounded by the report window via `updated_at` — without that bound,
+     * a multi-year-old firm dragged every task it ever assigned on every
+     * report view (tens of thousands of rows for nothing). We bound on
+     * updated_at because a task that touched any field inside the window
+     * is in scope: open work that's moving, completions, late edits.
      */
-    private function employeePerformance(): array
+    private function employeePerformance(array $range): array
     {
         $tasks = WorkflowTask::query()
             ->whereNotNull('assigned_to')
+            ->whereBetween('updated_at', [$range['from'], $range['to']])
             ->with(['tsr:id,name,expect_hours,method', 'workflow.project:id,area'])
             ->get();
 
@@ -597,8 +634,11 @@ class ReportController extends Controller
         // toward the employee's KPI (the user explicitly wanted internal
         // errands / R&D spikes / leave logging to land in the same total).
         // Grouped here so the per-user roll-up below can fold them in.
+        // Same window bound as workflow tasks above — extras that haven't
+        // moved in the window aren't part of "this period's performance".
         $extrasByUser = AdHocTask::query()
             ->whereNotNull('assigned_to')
+            ->whereBetween('updated_at', [$range['from'], $range['to']])
             ->get()
             ->groupBy('assigned_to');
 
@@ -697,7 +737,11 @@ class ReportController extends Controller
     }
 
     /**
-     * 25 worst-delayed open or in-progress tasks right now.
+     * 25 worst-delayed tasks right now — across open, in-progress and done.
+     * Done is intentionally included: a task that finished 5 days late is
+     * still useful context for "where did our delivery slip?" reviews even
+     * though it's off the active queue. Locked tasks are skipped (their
+     * delay is by definition still 0).
      */
     private function topDelayedTasks(): array
     {
@@ -735,12 +779,18 @@ class ReportController extends Controller
      * Now also annotates the case-mix per TSR — Normal/edit/redesign
      * share — so a high overrun avg can be cross-checked against "is
      * this TSR mostly being run as a redesign?".
+     *
+     * Bounded by completed_at within the reporting window — previously
+     * loaded every completed task ever (unbounded growth as the firm
+     * accumulates history). The 3-run threshold below still applies, just
+     * scoped to "3 runs IN THIS WINDOW", which is the more honest signal.
      */
-    private function tsrOverruns(): array
+    private function tsrOverruns(array $range): array
     {
         $completed = WorkflowTask::query()
             ->whereNotNull('tsr_id')
             ->where('status', 'done')
+            ->whereBetween('completed_at', [$range['from'], $range['to']])
             ->get(['id', 'tsr_id', 'case', 'delay_working_days'])
             ->groupBy('tsr_id');
 

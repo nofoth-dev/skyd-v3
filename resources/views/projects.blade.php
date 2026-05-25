@@ -17,11 +17,26 @@
         'tasks_count' => $t->tasks_count,
     ]);
 
-    $rows = Project::with('client', 'workflow.tasks')->latest()->get()->map(function ($p) {
-        $tasks = $p->workflow?->tasks ?? collect();
-        $done  = $tasks->where('status', 'done')->count();
-        $total = $tasks->count();
-        return [
+    // Same lighten-the-load trick as CRM: counts come from a single
+    // aggregate query keyed by project_id, not from eager-loading every
+    // workflow task per row. With 100 projects × 28 tasks each, the
+    // previous shape pulled ~2,800 rows just to render progress bars.
+    $projectTaskStats = \App\Models\WorkflowTask::query()
+        ->join('workflows', 'workflows.id', '=', 'workflow_tasks.workflow_id')
+        ->selectRaw('workflows.project_id as pid, count(*) as total, '
+            . "sum(case when workflow_tasks.status = 'done' then 1 else 0 end) as done")
+        ->groupBy('workflows.project_id')
+        ->get()
+        ->keyBy('pid');
+
+    $rows = Project::with(['client:id,name', 'workflow:id,project_id,status'])
+        ->latest()
+        ->get()
+        ->map(function ($p) use ($projectTaskStats) {
+            $stats = $projectTaskStats->get($p->id);
+            $done  = (int) ($stats->done ?? 0);
+            $total = (int) ($stats->total ?? 0);
+            return [
             'id'              => $p->id,
             'name'            => $p->name,
             'client_id'       => $p->client_id !== null ? (string) $p->client_id : '',
@@ -132,9 +147,16 @@
                             </div>
                             <div>
                                 <label class="block text-xs font-medium text-slate-600 mb-1">Area (m²)</label>
-                                <input type="number" min="0" x-model.number="draft.area"
-                                       class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
-                                <p class="text-[10px] text-slate-400 mt-1">Affects R2 factor</p>
+                                {{-- min=1 matches ProjectController's area rule (1+ or -1 sentinel).
+                                     Without it, the input accepts 0 and the create POST fails 422
+                                     after the user clicks Save — confusing UX. --}}
+                                <input type="number" min="1" x-model.number="draft.area"
+                                       :class="draft.area !== '' && draft.area !== null && draft.area !== -1 && Number(draft.area) < 1 ? 'border-rose-400 ring-1 ring-rose-200' : 'border-slate-300'"
+                                       class="w-full text-sm rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                <p class="text-[10px] text-slate-400 mt-1">Affects R2 factor · use -1 if area doesn't apply</p>
+                                <p x-show="draft.area !== '' && draft.area !== null && draft.area !== -1 && Number(draft.area) < 1"
+                                   x-cloak
+                                   class="text-[10px] text-rose-600 mt-1">Area must be at least 1 m² (or -1 to mark as not applicable).</p>
                             </div>
                             <div>
                                 <label class="block text-xs font-medium text-slate-600 mb-1">Sign date</label>
@@ -211,7 +233,8 @@
                 {{-- Modal footer --}}
                 <div class="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2 bg-slate-50/50">
                     <button @click="cancel()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-2">Cancel</button>
-                    <button @click="create()" :disabled="!draft.name || !draft.client_id || !draft.template_id || saving"
+                    <button @click="create()" :disabled="!draft.name || !draft.client_id || !draft.template_id || saving
+                                || (draft.area !== '' && draft.area !== null && draft.area !== -1 && Number(draft.area) < 1)"
                             class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:scale-[1.02] disabled:opacity-50 disabled:hover:scale-100 rounded-xl px-5 py-2 shadow-lg shadow-violet-500/20 transition"
                             :title="!draft.template_id ? 'Pick a workflow template above' : ''">
                         <span x-show="!saving">Create project</span>

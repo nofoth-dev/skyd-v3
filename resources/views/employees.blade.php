@@ -191,15 +191,29 @@
                                             </button>
                                         </span>
                                     </template>
-                                    {{-- Add-role mini menu --}}
-                                    <div class="relative" x-data="{ open: false }">
-                                        <button @click="open = !open"
+                                    {{-- Add-role mini menu. Flips above the
+                                         button when there isn't enough room
+                                         below — without that, the last row's
+                                         dropdown clipped under the table
+                                         edge and you couldn't see the
+                                         choices. --}}
+                                    <div class="relative" x-data="{ open: false, openUp: false }">
+                                        <button @click="
+                                                    open = !open;
+                                                    if (open) {
+                                                        const r = $event.currentTarget.getBoundingClientRect();
+                                                        // Menu rendered height ≈ 6 roles × 28px + padding ≈ 200px.
+                                                        // Flip up when the gap below the button is tighter than that.
+                                                        openUp = (window.innerHeight - r.bottom) < 220;
+                                                    }
+                                                "
                                                 @click.outside="open = false"
                                                 class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 transition">
                                             + add
                                         </button>
                                         <div x-show="open" x-cloak x-transition
-                                             class="absolute z-20 left-0 top-full mt-1 w-44 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+                                             :class="openUp ? 'bottom-full mb-1' : 'top-full mt-1'"
+                                             class="absolute z-20 left-0 w-44 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
                                             <template x-for="r in availableRoles(row)" :key="r">
                                                 <button @click="addRole(row, r); open = false"
                                                         class="block w-full text-left text-xs px-3 py-1.5 hover:bg-slate-50 capitalize"
@@ -306,6 +320,7 @@
                     engineer:              'bg-sky-100   text-sky-700   ring-sky-200',
                     freelancer:            'bg-violet-100 text-violet-700 ring-violet-200',
                     accountant:            'bg-emerald-100 text-emerald-700 ring-emerald-200',
+                    freelancer_lead:       'bg-fuchsia-100 text-fuchsia-700 ring-fuchsia-200',
                     'business developer':  'bg-amber-100 text-amber-700 ring-amber-200',
                 }[r] ?? 'bg-slate-100 text-slate-700 ring-slate-200';
             },

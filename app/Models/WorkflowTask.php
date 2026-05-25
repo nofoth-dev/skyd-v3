@@ -58,6 +58,35 @@ class WorkflowTask extends Model
         'completed_at'           => 'datetime',
     ];
 
+    /**
+     * Lifecycle hook map — keep this in mind before adding new ones.
+     *
+     * On INSERT (in execution order):
+     *   1. creating  : derive expected_hours from TSR baseline × case × priority
+     *   2. created   : materialise subtasks from the TSR catalog
+     *                  + openIfReady() if workflow is already past 'pending'
+     *   3. saved     : notify newly-assigned engineer (TaskAssignedNotification)
+     *                  + recompute scheduling (P/Q/S) + recompute assignee queue
+     *
+     * On UPDATE (in execution order):
+     *   1. updating  : recompute expected_hours if case or tsr_id changed
+     *                  (and user didn't manually override)
+     *   2. updated   : if expected_hours just changed, rebalance subtask slices
+     *   3. saved     : notify newly-assigned engineer (if assigned_to flipped),
+     *                  notify if task is open + assignee changed
+     *                  + recompute scheduling for this task
+     *                  + recompute BOTH old and new assignee queues (Wave 1.2)
+     *
+     * Why this ordering matters:
+     *   - The scheduler in `saved` reads expected_hours that `updating` set,
+     *     and writes back via saveQuietly so it doesn't loop back to `saved`.
+     *   - Subtask rebalancing reads the parent's new expected_hours, which
+     *     means `updated` has to come before any subtask save fires its
+     *     own re-rebalance.
+     *   - `created`'s openIfReady() can prematurely open a task before its
+     *     DAG edges exist — Workflow::syncFromTemplate compensates by
+     *     re-locking + re-evaluating after wiring prereqs.
+     */
     protected static function booted(): void
     {
         // expected_hours stores *client-promised* hours (TSR base × case × priority).

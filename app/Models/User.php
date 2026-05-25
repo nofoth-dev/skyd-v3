@@ -24,6 +24,7 @@ class User extends Authenticatable
         'engineer',
         'accountant',
         'freelancer',
+        'freelancer_lead',
         'pm',
         'business developer',
     ];
@@ -140,5 +141,17 @@ class User extends Authenticatable
     public function canManagePayments(): bool
     {
         return $this->hasRole('accountant');
+    }
+
+    /**
+     * Read-only oversight of freelancer queues on /sheet. The freelancer
+     * lead supervises the freelancer pool — they can flip between any
+     * freelancer's queue (plus their own) to monitor delivery, but they
+     * cannot assign, edit, or close tasks. Mutation paths stay admin/PM.
+     * Admin/PM keep their existing "see everyone" power.
+     */
+    public function canViewFreelancerQueues(): bool
+    {
+        return $this->hasRole('admin', 'pm', 'freelancer_lead');
     }
 }

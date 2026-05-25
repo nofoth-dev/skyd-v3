@@ -15,11 +15,19 @@
         'overdue'  => WorkflowTask::where('delay_working_days', '>', 0)->count(),
     ];
 
-    // sparkline placeholder data — last 7 working-day slices of new tasks
-    $spark = WorkflowTask::query()
+    // sparkline placeholder data — last 7 working-day slices of new tasks.
+    // Use Carbon-side bucketing instead of `selectRaw('DATE(...)')` so this
+    // stays portable across MySQL/Postgres/SQLite. Pull each task's
+    // created_at and bucket in PHP — 7 days of WorkflowTask is small enough
+    // that the in-memory grouping is cheaper than a DB-specific function.
+    $sparkSource = WorkflowTask::query()
         ->where('created_at', '>=', now()->subDays(7))
-        ->selectRaw('DATE(created_at) d, count(*) c')
-        ->groupBy('d')->pluck('c', 'd')->values()->toArray();
+        ->pluck('created_at');
+    $sparkBuckets = $sparkSource
+        ->groupBy(fn ($d) => \Illuminate\Support\Carbon::parse($d)->format('Y-m-d'))
+        ->map(fn ($g) => $g->count())
+        ->sortKeys();
+    $spark = $sparkBuckets->values()->toArray();
     while (count($spark) < 7) array_unshift($spark, 0);
 
     $statusBreakdown = Project::query()

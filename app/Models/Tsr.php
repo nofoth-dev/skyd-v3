@@ -9,6 +9,16 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Tsr extends Model
 {
+    // Legacy DB columns that nothing in the app actually reads:
+    //   - `KPI`       : computed live now via FactorCalculator::kpiPoint,
+    //                   the stored value is never the source of truth
+    //   - `est_hours` : never written by any seeder or UI flow
+    //   - `actual_hours` : informational only — the scheduler derives
+    //                     actual finish times from K × LOD × area, not this
+    // Kept in $fillable so the existing /tsr-page form still accepts them
+    // (admins might be entering them for reference), but no code reads them
+    // back. Don't add new behaviour that depends on these — extend
+    // FactorCalculator or add a new column instead.
     protected $fillable = [
         'name',
         'description',

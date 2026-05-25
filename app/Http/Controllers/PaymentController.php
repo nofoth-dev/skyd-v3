@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Payment;
 use App\Models\Project;
+use App\Services\ActivityLogger;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -83,6 +84,12 @@ class PaymentController extends Controller
 
         $payment = Payment::create($data);
 
+        ActivityLogger::log('payment.create', $payment, [
+            'amount'   => ['old' => null, 'new' => (float) $payment->amount],
+            'currency' => ['old' => null, 'new' => $payment->currency],
+            'label'    => ['old' => null, 'new' => $payment->label],
+        ], $payment->project->name . ' — ' . $payment->label);
+
         return response()->json($payment->load(['receivedBy:id,name', 'project:id,name']), 201);
     }
 
@@ -111,7 +118,17 @@ class PaymentController extends Controller
             }
         }
 
+        // Snapshot pre-update so the audit log can record the diff. Limited
+        // to fields the form actually exposes — internal columns like
+        // updated_at would create noise.
+        $before = $payment->only(['amount', 'currency', 'label', 'received_at', 'due_date', 'notes']);
         $payment->update($data);
+        $after  = $payment->fresh()->only(['amount', 'currency', 'label', 'received_at', 'due_date', 'notes']);
+        $diff   = ActivityLogger::diff($before, $after);
+        if (! empty($diff)) {
+            ActivityLogger::log('payment.update', $payment, $diff,
+                $payment->project->name . ' — ' . $payment->label);
+        }
 
         return response()->json($payment->fresh()->load(['receivedBy:id,name', 'project:id,name']));
     }
@@ -119,6 +136,14 @@ class PaymentController extends Controller
     public function destroy(Payment $payment): JsonResponse
     {
         $this->authorizeManage();
+
+        // Capture label/amount BEFORE the cascade — once delete() fires the
+        // row is gone and we can't reach project->name through it anymore.
+        $label = $payment->project?->name . ' — ' . $payment->label;
+        ActivityLogger::log('payment.delete', $payment, [
+            'amount' => ['old' => (float) $payment->amount, 'new' => null],
+        ], $label);
+
         $payment->delete();
         return response()->json(['ok' => true]);
     }
@@ -137,6 +162,10 @@ class PaymentController extends Controller
                 'received_at'         => now(),
                 'received_by_user_id' => Auth::id(),
             ]);
+
+            ActivityLogger::log('payment.mark_received', $payment, [
+                'received_at' => ['old' => null, 'new' => $payment->received_at?->toIso8601String()],
+            ], $payment->project?->name . ' — ' . $payment->label);
         }
 
         return response()->json($payment->fresh()->load(['receivedBy:id,name', 'project:id,name']));

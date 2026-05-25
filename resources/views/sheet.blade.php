@@ -8,7 +8,13 @@
 
     $me = auth()->user();
     $isAdmin              = $me?->hasRole('admin') ?? false;
-    $canPickEmployee      = $me?->hasRole('admin', 'pm', 'accountant', 'business developer');
+    // Picker access: admin/PM see the full roster; the freelancer lead
+    // also gets a picker but their list is restricted to freelancers + self
+    // (their supervisory scope). Accountant/BD still see the full roster
+    // so they can pivot to anyone's queue for context.
+    $isFreelancerLeadOnly = $me?->hasRole('freelancer_lead')
+        && ! $me->hasRole('admin', 'pm', 'accountant', 'business developer');
+    $canPickEmployee      = $me?->hasRole('admin', 'pm', 'accountant', 'business developer', 'freelancer_lead');
     $canEditCaseDirectly  = $me?->hasRole('admin', 'pm');
     $canReorder           = $me?->hasRole('admin', 'pm');
 
@@ -16,7 +22,17 @@
     $factor    = app(FactorCalculator::class);
 
     $assignees = $canPickEmployee
-        ? User::orderBy('name')->get(['id', 'name', 'role'])
+        ? ($isFreelancerLeadOnly
+            // Freelancer lead's picker is scoped to the people they supervise
+            // (freelancers, primary OR secondary) plus themselves so they can
+            // dip back to their own engineering queue. They don't see admin
+            // / pm / engineer / accountant / BD queues.
+            ? User::where(function ($q) use ($me) {
+                  $q->where('role', 'freelancer')
+                    ->orWhereHas('secondaryRoles', fn ($r) => $r->where('role', 'freelancer'))
+                    ->orWhere('id', $me->id);
+              })->orderBy('name')->get(['id', 'name', 'role'])
+            : User::orderBy('name')->get(['id', 'name', 'role']))
         : collect([$me])->filter();
 
     // The request param `?user=` accepts a user id OR the literal "all".
@@ -24,6 +40,15 @@
     $userParam = request('user', $isAdmin ? 'all' : (string) $me?->id);
     $showAll   = $canPickEmployee && $userParam === 'all';
     $selectedUserId = $showAll ? null : (int) $userParam;
+
+    // Out-of-scope guard for the freelancer lead. The picker only offers
+    // their allowed list, but a hand-typed `?user=X` could otherwise pull
+    // up an engineer's or PM's queue. Snap any disallowed id back to the
+    // lead's own queue.
+    if ($isFreelancerLeadOnly && ! $showAll && $selectedUserId
+        && ! $assignees->pluck('id')->contains($selectedUserId)) {
+        $selectedUserId = (int) $me?->id;
+    }
 
     $heading    = $isAdmin ? 'Team queue' : 'My Queue';
     $subheading = $showAll
@@ -40,9 +65,18 @@
         ? 'Read-only roll-up — sorted by assigned date, grouped by assignee.'
         : 'Yellow cells are editable inputs (J · K · R). The rest — P · Q · S — recompute live as you save.';
 
+    // For freelancer_lead, "all" means "all assignees they're allowed to
+    // see" (freelancers + self) — not literally every employee. The
+    // assignee list was already scoped above; reuse those ids here so the
+    // showAll query mirrors what the picker offers.
+    $allowedAssigneeIds = $isFreelancerLeadOnly
+        ? $assignees->pluck('id')->all()
+        : null;
+
     $mainRows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
-        ->when($showAll, fn($q) => $q->whereNotNull('assigned_to'))
+        ->when($showAll && $allowedAssigneeIds !== null, fn($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
+        ->when($showAll && $allowedAssigneeIds === null, fn($q) => $q->whereNotNull('assigned_to'))
         ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
         ->orderBy('assigned_date')
         ->orderBy('id')
@@ -98,7 +132,8 @@
     // come from the parent project; case/method come from the parent task.
     $subRows = Subtask::with(['parent.workflow.project.client', 'parent.tsr', 'tsr', 'assignee'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
-        ->when($showAll, fn($q) => $q->whereNotNull('assigned_to'))
+        ->when($showAll && $allowedAssigneeIds !== null, fn($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
+        ->when($showAll && $allowedAssigneeIds === null, fn($q) => $q->whereNotNull('assigned_to'))
         ->orderBy('assigned_date')
         ->orderBy('id')
         ->get()
@@ -153,7 +188,8 @@
     // from ad_hoc_tasks.kpi_point (no FactorCalculator math).
     $extrasRows = AdHocTask::with('assignee:id,name,role')
         ->when(! $showAll && $selectedUserId, fn ($q) => $q->where('assigned_to', $selectedUserId))
-        ->when($showAll, fn ($q) => $q->whereNotNull('assigned_to'))
+        ->when($showAll && $allowedAssigneeIds !== null, fn ($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
+        ->when($showAll && $allowedAssigneeIds === null, fn ($q) => $q->whereNotNull('assigned_to'))
         ->orderBy('assigned_date')
         ->orderBy('id')
         ->get()

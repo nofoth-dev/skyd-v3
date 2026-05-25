@@ -244,11 +244,24 @@ class Workflow extends Model
         $report['edges_synced'] = $this->syncPrerequisitesFromTemplate($template);
 
         // Now that DAG edges are in place, open every newly-added task whose
-        // prereqs are actually satisfied. Doing this here (instead of in
-        // WorkflowTask::created) means the openIfReady call sees the real
-        // prereq picture, not a half-built one.
+        // prereqs are actually satisfied.
+        //
+        // The WorkflowTask::created hook ran openIfReady() at create time —
+        // before DAG edges existed — and may have wrongly opened a task via
+        // the sequential fallback (previous-by-order is done). Without the
+        // force-relock below, that wrong-open is sticky: openIfReady early-
+        // returns on any non-locked task, so the next call sees status=open
+        // and does nothing. Reset to locked first, then re-evaluate with
+        // the real prereqs now in place.
         foreach ($report['added'] as $created) {
-            $created->refresh()->openIfReady();
+            $fresh = $created->fresh();
+            if (! $fresh) continue;
+            if (in_array($fresh->status, ['open', 'in_progress'], true)) {
+                $fresh->status = 'locked';
+                $fresh->saveQuietly();
+                $fresh->refresh();
+            }
+            $fresh->openIfReady();
         }
 
         return $report;

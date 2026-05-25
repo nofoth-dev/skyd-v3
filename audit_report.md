@@ -295,3 +295,108 @@ $next = WorkflowTask::find($current)?->dependents()->pluck(...)->all() ?? [];
 - **3 جداول مالية فقط** (`payments` + المخطط الموسع في accounting_enhance.md للمستقبل)
 
 النظام في حالة **production-ready** للاستخدام الداخلي. الأعطال الحرجة عددها 4، كلها قابلة للإصلاح في يوم واحد. الباقي تحسينات وليس عيوب blocking.
+
+---
+
+# الجولة الثانية — قراءة معمّقة بعد تنفيذ الـ 17 إصلاح
+
+> تاريخ: 2026-05-25 · بعد تطبيق كل الـ Waves الأربع
+> 130/130 اختبار ينجح في كل مرحلة
+
+## ما أصلحت أثناء القراءة الثانية مباشرة
+
+### ✅ A1 — `projects.blade.php` heavy eager-load
+نفس نمط CRM المُصلَح سابقاً، بقي في `projects.blade.php`. استبدلت `Project::with('client', 'workflow.tasks')` بـ aggregate query keyed by project_id + eager-load خفيف للـ client/workflow shell فقط. وفّر ~2,800 row load لـ 100 مشروع × 28 مهمة.
+
+### ✅ A2 — `Workflow::syncFromTemplate` premature open (Wave 1.3 partial)
+الـ Wave 1.3 الأصلي بدّل status من 'open' إلى 'locked' وأضاف `openIfReady` بعد DAG sync. **لكن** الـ `WorkflowTask::created` hook يُطلق `openIfReady` فوراً عند الـ create، قبل ضبط الـ DAG → ممكن يفتح المهمة بناءً على الـ sequential fallback (المهمة السابقة done) بينما الـ DAG الحقيقي يقول لا.
+
+**الإصلاح:** قبل `openIfReady` النهائي، أعدت المهام المضافة إلى `'locked'` لو كانت `'open'/'in_progress'`، ثم استدعيت `openIfReady` على أساس الـ DAG الكامل.
+
+### ✅ A5 — `topDelayedTasks` docstring mismatch
+الـ docstring كان يقول "25 worst-delayed open or in-progress" لكن الـ filter يشمل `'done'` أيضاً. عدّلت الـ docstring يشرح القرار: done مدرج عمداً لمراجعة "وين انزلق التسليم؟" حتى لو المهمة خرجت من الطابور.
+
+## فجوات جديدة لم تُصلَح (للجولة القادمة)
+
+### 🟠 HIGH — Reports performance
+
+#### A3 — `ReportController::tsrOverruns` يحمّل كل المهام المكتملة عبر التاريخ
+```php
+$completed = WorkflowTask::query()
+    ->whereNotNull('tsr_id')
+    ->where('status', 'done')
+    ->get(['id', 'tsr_id', 'case', 'delay_working_days'])
+    ->groupBy('tsr_id');
+```
+لا حدود زمنية. شركة عمرها 5 سنوات تحمّل عشرات الآلاف من الصفوف لكل عرض لصفحة Reports.
+**الإصلاح المقترح:** قيّد بـ `$range['from']` و `$range['to']` كباقي الميثودز، أو استخدم `selectRaw` + `groupBy('tsr_id')` بدل تحميل الصفوف.
+
+#### A4 — `ReportController::employeePerformance` يحمّل كل المهام
+نفس النمط: `WorkflowTask::query()->...->get()` ثم `groupBy('assigned_to')` في الذاكرة. غير محدود زمنياً ولا مفهرس.
+
+#### B1 — `ReportController::projectHealth` eager-load ثلاثي
+```php
+Project::query()
+    ->whereIn('status', ['in_progress', 'issues', 'hold'])
+    ->with(['client:id,name', 'workflow.tasks:id,...'])
+```
+يحمل كل tasks لكل مشروع نشط لمجرد عدّ done/total/max_delay. الحل: نفس pattern fix الـ CRM/projects.
+
+### 🟡 MEDIUM
+
+#### B2 — Frontend لا يمنع `area=0`
+[projects.blade.php JS line 401](resources/views/projects.blade.php#L401) `Object.fromEntries(... .filter(...))` يقبل `area: 0` ويرسله للسيرفر، الذي يرفض بـ 422. UX سيء — المستخدم يكتشف بعد submit.
+
+#### B3 — Dashboard sparkline + ReportController throughput يستخدمون `selectRaw('DATE(...)')`
+MySQL-specific. لو حول الـ DB لـ PostgreSQL/SQLite، يكسر. الحل: استخدم Carbon-side bucketing.
+
+### 🟢 LOW
+
+#### C1 — `UserController::resetPassword` لا يُخطر المستخدم
+admin يعيد تعيين كلمة سر مستخدم، المستخدم لا يعرف. الحل: notification ينبهه التغيير حصل في تاريخ X من admin Y.
+
+#### C2 — لا حماية من "كل الـ admins blocked"
+لو admin يحظر admin آخر، ثم يحظر نفسه (اللي مرفوض حالياً ✓)، أو إذا حد عدّل DB يدوياً → السيستم يصبح بدون admin قادر يدير الـ users. الحل: قاعدة "آخر admin غير محظور لا يمكن حظره" + endpoint طوارئ.
+
+#### C3 — Login form `submitting=true` لا يحمي ضد JS-disabled
+JavaScript-only لمنع double-submit. حماية إضافية: middleware throttle (موجود بعد Wave 1.4) يكفي، لكن لو JS disabled العميل يرى تجربة سيئة.
+
+#### C4 — Login form `capsLock` متغير ميت
+[login.blade.php line 226-227](resources/views/auth/login.blade.php#L226-L227): `capsLock: false,` معرّف بدون أي listener يحدّثه. ميزة غير مكتملة. أحذفه أو فعّله.
+
+#### C5 — لا audit log عام
+أي تعديل حساس (user delete, payment edit, role change، template edit) لا يُسجّل خارج `updated_at`. لو حصل خطأ، صعب تتبع من فعل ماذا متى. الحل: جدول `activity_log` يكتب hooks model.
+
+#### C6 — Hooks ordering يحتاج توثيق
+المنطق المعقد في `WorkflowTask` (creating + created + updating + updated + saved) يعتمد على ترتيب الـ Eloquent events. تغيير صغير في hook قد يكسر cascade. مفيد توثيق رسم: "أي hook يفعل ماذا، ومتى."
+
+#### C7 — `Tsr.KPI` يبقى حقل غير مستخدم
+الـ DB column موجود (fillable + casts) لكن لا يُقرأ أبداً. خداع للمطور القادم. حذفه يحتاج migration؛ الأقل ضرراً: تعليق توضيحي على `Tsr.php`.
+
+#### C8 — لا تنبيه على `assigned_to=null` بعد حذف user
+`workflow_tasks.assigned_to` بـ `nullOnDelete`. حذف user → كل مهامه تصبح unassigned **بدون إشعار** لأحد. الـ admin يكتشف لاحقاً.
+
+## ملاحظات إيجابية إضافية (لم تُذكَر في الجولة الأولى)
+
+✅ **CSRF متسق** — كل form POST يحمل `@csrf`. كل JS fetch يحمل `X-CSRF-TOKEN`.
+✅ **Login page لا يكشف بيانات** — pre-auth صفر معلومات (no project count, employee names, etc).
+✅ **Self-review guard** يحمي من PM/admin يوافق على طلب نفسه.
+✅ **Idempotent operations** — `markReceived` على دفعة مستلمة بالفعل، `Workflow::start` على workflow بدأ، كلها no-op.
+✅ **Anti-double-submit** — `_deleting` flag على projects، `submitting` على login، `busy` map على approvals.
+✅ **Notification scoping** — كل query على notifications من خلال `Auth::user()->notifications()`. لا يمكن الوصول لإشعار مستخدم آخر حتى لو عرف الـ id.
+✅ **Toast escape HTML** — `escapeHtml()` في layout يحمي من XSS عبر notification messages.
+✅ **Raw SQL آمن** — كل `whereRaw` و `selectRaw` يستخدمون bound parameters أو string literals، لا concatenation للـ user input.
+
+## النتيجة الإجمالية
+
+| الفئة | الجولة الأولى | الجولة الثانية (جديد) |
+|---|---|---|
+| 🔴 Critical | 4 (مُصلَحة) | 0 |
+| 🟠 High | 7 (مُصلَحة) | 3 (A1✅ A2✅ A5✅ مُصلَحة هنا · A3 A4 B1 معلّقة) |
+| 🟡 Medium | 6 (مُصلَح 3) | 2 (B2 B3 معلّقة) |
+| 🟢 Low | 12 (مُصلَح 4) | 8 (C1–C8 معلّقة) |
+
+**إجمالي الإصلاحات المنفذة حتى الآن: 20** (17 من الجولة الأولى + 3 من الثانية)
+**المعلّق: 13** (كلها low-to-medium impact، لا critical)
+
+النظام أكثر استقراراً الآن. الفجوات المتبقية تنويعات أو تحسينات، لا أعطال blocking.
