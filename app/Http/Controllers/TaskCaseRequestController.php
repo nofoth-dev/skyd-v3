@@ -124,6 +124,26 @@ class TaskCaseRequestController extends Controller
         return response()->json($caseRequest->fresh()->load('task', 'requester', 'reviewer'));
     }
 
+    /**
+     * Admin-only: permanently delete an old (decided) case request from the
+     * history. PMs cannot delete — this prunes the audit trail, so it's
+     * restricted to admins.
+     */
+    public function destroy(TaskCaseRequest $caseRequest): JsonResponse
+    {
+        if (! Auth::user()?->hasRole('admin')) {
+            abort(403, 'Only admins can delete case requests.');
+        }
+
+        if ($caseRequest->status === 'pending') {
+            return response()->json(['message' => 'Pending requests must be approved or rejected, not deleted.'], 422);
+        }
+
+        $caseRequest->delete();
+
+        return response()->json(['deleted' => true]);
+    }
+
     public function reject(Request $request, TaskCaseRequest $caseRequest): JsonResponse
     {
         $this->authorizeReviewer();

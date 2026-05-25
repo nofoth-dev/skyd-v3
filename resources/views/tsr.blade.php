@@ -15,7 +15,6 @@
         'expect_hours'        => $t->expect_hours,
         'actual_hours'        => $t->actual_hours,
         'factor'              => $t->factor,
-        'KPI'                 => $t->KPI,
         'case'                => $t->case,
         'eligible_user_ids'   => $t->eligibleUsers->pluck('id')->map(fn ($id) => (int) $id)->values(),
         'eligible_users'      => $t->eligibleUsers->map(fn ($u) => [
@@ -24,6 +23,12 @@
             'role' => $u->role,
         ])->values(),
     ]);
+
+    // The 4-rule case factors — passed to Alpine so the KPI @ area preview
+    // matches FactorCalculator::kpiPoint exactly. Single source of truth
+    // lives in config/factors.php; if those numbers change, the preview
+    // updates with no JS edit.
+    $caseFactors = config('factors.case', ['Normal' => 1.0, 'edit' => 0.27, 'redesign' => 0.79]);
 
     // Anyone whose role list (primary + secondary) includes engineer or
     // freelancer can be picked for a TSR. A PM who also wears the engineer
@@ -47,7 +52,7 @@
 
 <x-layout heading="TSR Catalog" subheading="{{ $rows->count() }} task types · source of truth for hours, method, and qualified engineers">
 
-    <div x-data="tsrGrid({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($canManageTsrs) }})" class="space-y-5">
+    <div x-data="tsrGrid({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($canManageTsrs) }}, {{ Js::from($caseFactors) }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="Source of truth"
@@ -66,7 +71,7 @@
         {{-- Add TSR row --}}
         <div x-show="adding" x-cloak x-transition
              class="bg-white border-2 border-dashed border-sky-300 rounded-xl p-4 shadow-sm">
-            <div class="grid grid-cols-1 md:grid-cols-6 gap-2">
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-2">
                 <input x-model="draft.name" placeholder="TSR name *" class="text-sm border-slate-300 rounded-lg px-3 py-2 md:col-span-2">
                 <select x-model="draft.kind" class="text-sm border-slate-300 rounded-lg px-3 py-2"
                         title="Main = top-level phase with its own hours. Subtask = label-only under a phase.">
@@ -93,7 +98,6 @@
                        :placeholder="draft.kind === 'subtask' ? 'n/a' : 'Client hours *'"
                        title="Hours we commit to the client (ignored for subtask TSRs)" min="0"
                        class="text-sm border-slate-300 rounded-lg px-3 py-2 disabled:bg-slate-50 disabled:text-slate-300">
-                <input type="number" x-model.number="draft.KPI" placeholder="KPI" class="text-sm border-slate-300 rounded-lg px-3 py-2">
             </div>
             <div class="mt-3 flex items-center gap-2 justify-end">
                 <button @click="adding = false; resetDraft()" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
@@ -163,11 +167,38 @@
 
         {{-- ============ Main TSRs table ============ --}}
         <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2">
-            <div class="px-4 py-3 bg-violet-50/40 border-b border-slate-200 flex items-center gap-3">
+            <div class="px-4 py-3 bg-violet-50/40 border-b border-slate-200 flex items-center gap-3 flex-wrap">
                 <span class="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700">main</span>
                 <h3 class="text-sm font-semibold">Main task TSRs</h3>
                 <span class="text-xs text-slate-500">Carry hours, case, factor — the time-bearing source for workflow phases.</span>
-                <span class="ml-auto text-xs text-slate-500 tabular-nums" x-text="`${mainRows().length} type${mainRows().length === 1 ? '' : 's'}`"></span>
+
+                {{-- Preview KPI for an arbitrary project area. Drives the
+                     "KPI @ area" column on every row. Does not persist —
+                     the actual KPI on the sheet uses each project's own
+                     area. Quick picks: 400 baseline · 600 · 800 · "—"
+                     (sentinel −1 = area doesn't apply, factor too). --}}
+                <div class="ml-auto flex items-center gap-2 text-xs"
+                     title="Live preview only. The real KPI on a workflow task uses the project's actual area.">
+                    <span class="text-slate-500 uppercase tracking-wide text-[10px]">Preview KPI @ area</span>
+                    <div class="flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                        <template x-for="opt in [400, 600, 800]" :key="opt">
+                            <button @click="previewArea = opt" type="button"
+                                    :class="previewArea === opt ? 'bg-violet-100 text-violet-700 font-semibold' : 'text-slate-500 hover:bg-slate-50'"
+                                    class="px-2 py-1 text-[11px] tabular-nums border-r border-slate-200 last:border-r-0">
+                                <span x-text="opt"></span>
+                            </button>
+                        </template>
+                        <button @click="previewArea = -1" type="button"
+                                :class="previewArea === -1 ? 'bg-violet-100 text-violet-700 font-semibold' : 'text-slate-500 hover:bg-slate-50'"
+                                class="px-2 py-1 text-[11px] border-l border-slate-200"
+                                title="Sentinel: area doesn't apply (sheet's M='-' branch — Baseline × 4, no factor).">—</button>
+                    </div>
+                    <input type="number" x-model.number="previewArea"
+                           min="-1" step="50"
+                           class="w-20 text-xs border border-slate-200 rounded-lg px-2 py-1 tabular-nums text-right focus:ring-1 focus:ring-violet-400 focus:outline-none">
+                </div>
+
+                <span class="basis-full md:basis-auto text-xs text-slate-500 tabular-nums" x-text="`${mainRows().length} type${mainRows().length === 1 ? '' : 's'}`"></span>
             </div>
             <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -178,7 +209,11 @@
                         <th class="px-3 py-2.5 text-right" title="Real hours the task takes internally (must be ≤ client h)">Actual h</th>
                         <th class="px-3 py-2.5 text-right" title="Client h − Actual h. Positive = healthy buffer.">Buffer</th>
                         <th class="px-3 py-2.5 text-right">Factor</th>
-                        <th class="px-3 py-2.5 text-right">KPI</th>
+                        <th class="px-3 py-2.5 text-right text-violet-700"
+                            :title="`Live: Baseline × 4 × [1 + (${previewArea} − 400)/800] × factor. Recomputes when Preview area changes.`">
+                            <span>KPI @</span>
+                            <span x-text="previewArea === -1 ? '—' : previewArea" class="tabular-nums"></span>
+                        </th>
                         <th class="px-3 py-2.5 text-left">Case</th>
                         <th class="px-3 py-2.5 text-left">Engineers</th>
                         <th class="px-3 py-2.5 w-12"></th>
@@ -226,9 +261,13 @@
                                 <input type="number" step="0.01" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
                                        x-model.number="row.factor" @change="save(row, 'factor')" :disabled="!canManage">
                             </td>
-                            <td class="px-3 py-1.5 text-right">
-                                <input type="number" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
-                                       x-model.number="row.KPI" @change="save(row, 'KPI')" :disabled="!canManage">
+                            <td class="px-3 py-1.5 text-right tabular-nums">
+                                <template x-if="previewKpi(row) !== null">
+                                    <span class="text-violet-700 font-medium" x-text="previewKpi(row)"></span>
+                                </template>
+                                <template x-if="previewKpi(row) === null">
+                                    <span class="text-slate-300" :title="previewKpiReason(row)">—</span>
+                                </template>
                             </td>
                             <td class="px-3 py-1.5">
                                 <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
@@ -381,10 +420,13 @@
     </div>
 
     <script>
-    function tsrGrid(initial, employees, canManage) {
+    function tsrGrid(initial, employees, canManage, caseFactors) {
         return {
             rows: initial.map(r => ({ ...r, _saving: false })),
             employees,
+            // Mirrors config('factors.case') — Normal 1.00 / edit 0.27 /
+            // redesign 0.79. Drives the case multiplier in previewKpi.
+            caseFactors: caseFactors || { Normal: 1, edit: 0.27, redesign: 0.79 },
             // Mirrors the server-side $canManageTsrs gate (admin / PM only).
             // The Alpine state guards mutation paths so engineers don't get
             // 403 alerts spammed at them; the real authorization is still on
@@ -392,7 +434,14 @@
             canManage: !!canManage,
             adding: false,
             error: '',
-            draft: { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal', KPI: null },
+            draft: { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal' },
+
+            // Area used to live-preview the "KPI @" column. Defaults to 400
+            // (the sheet's baseline — area=400 cancels the linear term so the
+            // preview equals Baseline × 4 × factor). -1 is the "—" sentinel
+            // and drops the factor too. Does NOT persist; the real KPI on a
+            // workflow task uses each project's own area.
+            previewArea: 400,
 
             // Eligibility modal
             eligOpen: false,
@@ -400,7 +449,7 @@
             eligSelected: [],
             eligBusy: false,
 
-            resetDraft() { this.draft = { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal', KPI: null }; this.error = ''; },
+            resetDraft() { this.draft = { name: '', kind: 'main', method: 'waterfall', parent_tsr_id: '', expect_hours: 0, case: 'Normal' }; this.error = ''; },
             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
 
             // Split helpers so the catalog renders main and subtask TSRs in
@@ -425,6 +474,36 @@
             bufferOk(row) {
                 if (row.expect_hours == null || row.actual_hours == null) return true;
                 return Number(row.expect_hours) >= Number(row.actual_hours);
+            },
+
+            // Mirror of FactorCalculator::kpiPoint — keep both in sync.
+            //   KPI = Baseline × 4 × [1 + (Area−400)/800] × TSR.factor × case
+            //   - method "leave" → null
+            //   - area = -1 (sentinel "—") → Baseline × 4 (no factor, no case)
+            //   - area null/0 → Baseline × 4 × factor × case (sheet M="" branch)
+            //   - no baseline → null (subtask rows etc.)
+            previewKpi(row) {
+                const baseline = Number(row.expect_hours);
+                if (!baseline || baseline <= 0) return null;
+                if (String(row.method ?? '').toLowerCase() === 'leave') return null;
+
+                const factor = Number(row.factor ?? 1);
+                const cf     = Number(this.caseFactors[row.case ?? 'Normal'] ?? 1);
+                const base   = baseline * 4;
+                const area   = Number(this.previewArea);
+
+                // Sheet's "-" branch drops every multiplier — case included.
+                if (area === -1)         return Math.round(base * 100) / 100;
+                if (!area || area <= 0)  return Math.round(base * factor * cf * 100) / 100;
+
+                const areaAdj = 1 + (area - 400) / 800;
+                return Math.round(base * areaAdj * factor * cf * 100) / 100;
+            },
+            previewKpiReason(row) {
+                const baseline = Number(row.expect_hours);
+                if (!baseline || baseline <= 0) return 'no baseline hours';
+                if (String(row.method ?? '').toLowerCase() === 'leave') return 'leave tasks don\'t score KPI';
+                return '';
             },
 
             openElig(row) {
@@ -455,7 +534,7 @@
                     this.eligTask.eligible_users    = fresh.eligible_users || [];
                     this.closeElig();
                 } catch (e) {
-                    alert(e.message);
+                    toast(e.message, "error");
                 } finally {
                     this.eligBusy = false;
                 }
@@ -502,7 +581,7 @@
                         const detail = body.errors ? Object.values(body.errors).flat().join(' ') : (body.message || `HTTP ${res.status}`);
                         throw new Error(`Save failed: ${detail}`);
                     }
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async remove(row) {
                 if (!this.canManage) return;

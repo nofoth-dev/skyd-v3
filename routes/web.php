@@ -7,6 +7,7 @@ use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TsrController;
 use App\Http\Controllers\NotificationController;
+use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\SubtaskController;
 use App\Http\Controllers\TaskCaseRequestController;
 use App\Http\Controllers\UserController;
@@ -39,6 +40,7 @@ Route::middleware('auth')->group(function () {
     Route::view('/templates',     'templates')->name('templates.page');
     Route::view('/approvals',     'approvals')->name('approvals.page');
     Route::view('/employees',     'employees')->name('employees.page');
+    Route::view('/payments-page', 'payments')->name('payments.page');
     Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
 
@@ -55,6 +57,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/case-requests/{caseRequest}/approve',[TaskCaseRequestController::class, 'approve'])->name('case-requests.approve');
     Route::post('/case-requests/{caseRequest}/reject', [TaskCaseRequestController::class, 'reject'])->name('case-requests.reject');
     Route::patch('/case-requests/{caseRequest}/note',  [TaskCaseRequestController::class, 'updateNote'])->name('case-requests.note');
+    Route::delete('/case-requests/{caseRequest}',      [TaskCaseRequestController::class, 'destroy'])->name('case-requests.destroy');
 
     // Notifications
     Route::get('/notifications',              [NotificationController::class, 'index'])->name('notifications.index');
@@ -69,6 +72,13 @@ Route::middleware('auth')->group(function () {
     Route::apiResource('tsrs',     TsrController::class);
     Route::apiResource('ad-hoc-tasks', AdHocTaskController::class)->parameters(['ad-hoc-tasks' => 'adHocTask']);
 
+    // Payments — accountant-managed project payment ledger.
+    Route::get('payments',            [PaymentController::class, 'index'])->name('payments.index');
+    Route::post('payments',           [PaymentController::class, 'store'])->name('payments.store');
+    Route::patch('payments/{payment}', [PaymentController::class, 'update'])->name('payments.update');
+    Route::delete('payments/{payment}',[PaymentController::class, 'destroy'])->name('payments.destroy');
+    Route::post('payments/{payment}/mark-received', [PaymentController::class, 'markReceived'])->name('payments.mark-received');
+
     Route::apiResource('workflow-templates', WorkflowTemplateController::class)
         ->parameters(['workflow-templates' => 'template']);
     Route::post('workflow-templates/{template}/tasks',  [WorkflowTemplateController::class, 'storeTask'])->name('workflow-templates.tasks.store');
@@ -80,6 +90,8 @@ Route::middleware('auth')->group(function () {
     Route::apiResource('workflows', WorkflowController::class)->except(['index']);
     Route::post('workflows/{workflow}/start', [WorkflowController::class, 'start'])
         ->name('workflows.start');
+    Route::post('workflows/{workflow}/sync-template', [WorkflowController::class, 'syncTemplate'])
+        ->name('workflows.sync-template');
     Route::post('workflows/{workflow}/tasks', [WorkflowTaskController::class, 'store'])
         ->name('workflows.tasks.store');
 

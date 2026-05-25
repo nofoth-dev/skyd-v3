@@ -24,10 +24,11 @@ class ReportController extends Controller
 
     public function index(Request $request): View
     {
-        // Reports show cross-employee performance data, so they're for managers
-        // and finance only. Engineers/freelancers shouldn't see their peers' KPIs.
-        if (! Auth::user()?->hasRole('admin', 'pm', 'finance')) {
-            throw new AuthorizationException('Only admin, PM or finance can view performance reports.');
+        // Reports show cross-employee performance data — admin/PM run the
+        // team, business developer reads them for client/sales context. Other
+        // roles (engineer, freelancer, accountant) shouldn't see peer KPIs.
+        if (! Auth::user()?->hasRole('admin', 'pm', 'business developer')) {
+            throw new AuthorizationException('Only admin, PM or business developer can view performance reports.');
         }
 
         $range = $this->resolvePeriod($request);

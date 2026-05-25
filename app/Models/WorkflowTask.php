@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Notifications\PaymentTaskOpenedNotification;
 use App\Notifications\TaskAssignedNotification;
 use App\Notifications\TaskOpenedNotification;
 use App\Services\FactorCalculator;
@@ -267,6 +268,7 @@ class WorkflowTask extends Model
         ]);
 
         $this->notifyAssignee();
+        $this->notifyAccountantIfFinancial();
 
         // If this task has subtasks, advance to in_progress and open every
         // subtask (which notifies each subtask's assignee). The phase only
@@ -300,6 +302,49 @@ class WorkflowTask extends Model
 
         $this->loadMissing(['workflow.project.client']);
         Notification::send($user, new TaskOpenedNotification($this));
+    }
+
+    /**
+     * Decides if this task should also ping the accountant when it opens.
+     * Payment-related tasks (instalment follow-ups, contract milestones)
+     * need the accountant in the loop so they chase the money and record
+     * the receipt on /payments-page when it lands. Matches by TSR name
+     * containing "payment" (case-insensitive) OR TSR method = 'Finance'
+     * (which covers Won Contract / Won Tender / Upgrade Contract etc.).
+     */
+    public function isFinancialTask(): bool
+    {
+        $tsr = $this->tsr ?? $this->tsr()->first();
+        if (! $tsr) return false;
+
+        if (strcasecmp((string) $tsr->method, 'Finance') === 0) {
+            return true;
+        }
+        return str_contains(strtolower((string) $tsr->name), 'payment');
+    }
+
+    /**
+     * Notify everyone with canManagePayments (accountant + admin + PM) that
+     * a payment-tied task just opened. Engineers/freelancers don't get this
+     * — they already get the normal TaskOpenedNotification if they're the
+     * assignee. The payload's kind=payment_ready routes the bell click to
+     * /payments-page so the accountant lands directly on the ledger.
+     */
+    public function notifyAccountantIfFinancial(): void
+    {
+        if ($this->status !== 'open' || ! $this->isFinancialTask()) {
+            return;
+        }
+
+        $this->loadMissing(['workflow.project.client', 'tsr']);
+
+        $recipients = \App\Models\User::where('role', 'accountant')
+            ->orWhereHas('secondaryRoles', fn ($q) => $q->where('role', 'accountant'))
+            ->get();
+
+        if ($recipients->isEmpty()) return;
+
+        Notification::send($recipients, new PaymentTaskOpenedNotification($this));
     }
 
     /**

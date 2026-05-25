@@ -58,13 +58,16 @@ test('Nawar only exists once (duplicate seed entry was removed)', function () {
     expect(User::where('email', 'nawar@skyd.om')->count())->toBe(1);
 });
 
-test('every TSR seed wires up its eligibility list (no silent empties)', function () {
-    // The old @skyd.local mismatch left every TSR with an empty pivot.
-    $mainTsrs = Tsr::where('kind', 'main')->get();
-    foreach ($mainTsrs as $tsr) {
-        expect($tsr->eligibleUsers()->count())
-            ->toBeGreaterThan(0, "TSR '{$tsr->name}' has no eligible users");
-    }
+test('TSR catalog seeded with the firm\'s 70+ task types', function () {
+    // The 2026-05-25 catalog rewrite seeds every TSR with an empty
+    // eligibility pivot — empty = open to all (per Tsr::eligibleUsers
+    // docstring), and the firm will pick eligible engineers per-TSR in
+    // the /tsr-page UI rather than baking assignments into the seed.
+    // We just verify the catalog actually landed.
+    expect(Tsr::where('kind', 'main')->count())->toBeGreaterThan(50);
+    expect(Tsr::where('name', 'Architecture concept')->exists())->toBeTrue();
+    expect(Tsr::where('name', 'STRC. Design Coo.')->exists())->toBeTrue();
+    expect(Tsr::where('name', 'Land SH.D')->exists())->toBeTrue();
 });
 
 test('projects seed persists distinct area values (not all 400)', function () {
@@ -80,16 +83,19 @@ test('projects seed persists distinct priorities', function () {
     expect($priorities)->toEqual(['critical', 'priority', 'standard']);
 });
 
-test('Paid Leave TSR exists with method=leave', function () {
-    $tsr = Tsr::where('name', 'Paid Leave')->first();
+test('Leave TSR exists with method=leave (so KPI short-circuits to null)', function () {
+    // Renamed from "Paid Leave" → "Leave" in the 2026-05-25 catalog rewrite.
+    $tsr = Tsr::where('name', 'Leave')->first();
     expect($tsr)->not->toBeNull();
     expect($tsr->method)->toBe('leave');
 });
 
-test('Client Briefing TSR exists with method=Client Meeting', function () {
-    $tsr = Tsr::where('name', 'Client Briefing')->first();
+test('Prob. Sloving TSR exists with method=Complain (added to enum 2026-05-25)', function () {
+    // The Complain method was missing from the enum before the catalog
+    // rewrite; the migration that added it lives alongside the new seed.
+    $tsr = Tsr::where('name', 'Prob. Sloving')->first();
     expect($tsr)->not->toBeNull();
-    expect($tsr->method)->toBe('Client Meeting');
+    expect($tsr->method)->toBe('Complain');
 });
 
 test('Acme Advisory Retainer project lands with area = -1 sentinel', function () {
@@ -128,31 +134,44 @@ test('seeded tasks now have P (client_expected_finish) computed on first save', 
 });
 
 test('Acme Advisory Retainer KPI uses area=-1 sentinel branch', function () {
-    // For area=-1, KPI = baseline × scale (no area adjustment, no case factor).
-    // Wire up a workflow task on that project so the calculation actually fires.
+    // For area=-1, KPI = baseline × scale only — the sentinel drops both
+    // TSR.factor AND the case multiplier. Wire up an ad-hoc task on the
+    // advisory project (seeded without a workflow) so the calc fires.
     $project = Project::where('name', 'Acme Advisory Retainer')->first();
-    $tsr     = Tsr::where('name', 'PM Oversight')->first(); // baseline 8h
-    $user    = User::where('email', 'nawar@skyd.om')->first();  // Nawar PM
+    $tsr     = Tsr::where('name', 'Client Contract Prepartion')->first(); // baseline 8h
+    $user    = User::where('email', 'nawar@skyd.om')->first();
 
-    // The advisory project is seeded without a workflow — create one ad-hoc
-    // so we can test the KPI branch.
     $workflow = \App\Models\Workflow::create([
         'project_id' => $project->id, 'name' => 'Advisory', 'status' => 'in_progress',
     ]);
     $task = WorkflowTask::create([
-        'workflow_id' => $workflow->id, 'name' => 'PM',
-        'tsr_id' => $tsr->id, 'case' => 'edit',  // edit case would normally apply 0.35 KPI factor
+        'workflow_id' => $workflow->id, 'name' => 'Kick-off',
+        'tsr_id' => $tsr->id, 'case' => 'edit',  // case would normally scale KPI by 0.27
         'assigned_to' => $user->id, 'assigned_date' => '2026-05-15',
     ]);
 
-    // area=-1 short-circuits → KPI = 8 × 4 = 32 (case factor IGNORED)
+    // area=-1 short-circuits → KPI = 8 × 4 = 32 (factor + case IGNORED)
     $kpi = app(FactorCalculator::class)->kpiPoint($task->fresh()->load(['tsr', 'workflow.project']));
     expect($kpi)->toBe(32.0);
 });
 
 test('Sahara project area=800 actually persisted (not defaulted to 400)', function () {
-    $sahara = Project::where('name', 'Sahara Villas')->first();
+    $sahara = Project::where('name', 'Sahara Family Compound')->first();
+    expect($sahara)->not->toBeNull();
     expect($sahara->area)->toBe(800);
+});
+
+test('each project lands the right workflow template (Golden / Diamond / VIP)', function () {
+    $byTemplate = [
+        'Acme Studio Loft'       => 'Golden',
+        'Nile Townhouse'         => 'Diamond',
+        'Sahara Family Compound' => 'VIP',
+    ];
+    foreach ($byTemplate as $projectName => $templateName) {
+        $project = Project::where('name', $projectName)->with('workflow.template')->first();
+        expect($project)->not->toBeNull("Project '{$projectName}' missing");
+        expect($project->workflow?->template?->name)->toBe($templateName, "Project '{$projectName}' should apply '{$templateName}'");
+    }
 });
 
 test('workflow templates point at real TSRs', function () {

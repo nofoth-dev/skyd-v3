@@ -8,27 +8,41 @@ use Illuminate\Database\Seeder;
 
 class ProjectSeeder extends Seeder
 {
+    /**
+     * Three demo projects, one per workflow template tier so all three
+     * (Golden / Diamond / VIP) get exercised by the seeded data:
+     *
+     *   - Acme Studio Loft       → Golden  · standard · area 400
+     *   - Nile Townhouse         → Diamond · priority · area 600
+     *   - Sahara Family Compound → VIP     · critical · area 800
+     *
+     * Plus one consultancy project with area=-1 (the "area doesn't apply"
+     * sentinel) used by the KPI short-circuit branch in SeederTest. It
+     * intentionally has no workflow so the test can wire up an ad-hoc task.
+     */
     public function run(): void
     {
+        // Drop any leftover projects from previous seed runs so we never
+        // end up with both the old Tower A and the new Studio Loft side by
+        // side on a re-seed. Cascade clears workflows/tasks/subtasks/etc.
+        Project::query()->delete();
+
         $clients = client::all()->keyBy('name');
 
-        // Each of the three projects targets a different priority tier so the
-        // factor multipliers (1.00 / 0.80 / 0.65) and the workflow patterns
-        // (flat vs. phased) are all visible after seeding.
         $projects = [
             [
                 'client'     => 'Acme Holdings',
-                'name'       => 'Acme HQ — Tower A',
+                'name'       => 'Acme Studio Loft',
                 'sign_date'  => '2026-04-10',
                 'start_date' => '2026-05-01',
-                'lod'        => '400',
+                'lod'        => '300',
                 'area'       => 400,
                 'priority'   => 'standard',
                 'status'     => 'in_progress',
             ],
             [
                 'client'     => 'Nile Developers',
-                'name'       => 'Nile Heights — Phase 1',
+                'name'       => 'Nile Townhouse',
                 'sign_date'  => '2026-03-22',
                 'start_date' => '2026-05-04',
                 'lod'        => '300',
@@ -38,7 +52,7 @@ class ProjectSeeder extends Seeder
             ],
             [
                 'client'     => 'Sahara Estates',
-                'name'       => 'Sahara Villas',
+                'name'       => 'Sahara Family Compound',
                 'sign_date'  => '2026-04-28',
                 'start_date' => '2026-05-10',
                 'lod'        => '400',
@@ -46,12 +60,9 @@ class ProjectSeeder extends Seeder
                 'priority'   => 'critical',
                 'status'     => 'in_progress',
             ],
-            // area = -1 is the "area doesn't apply" sentinel — used for
-            // consultancy / advisory projects with no buildable square-meter
-            // figure. FactorCalculator::kpiPoint short-circuits past both the
-            // area adjustment AND the case factor in this branch (KPI =
-            // baseline × scale, nothing else), so the KPI column shows the
-            // raw baseline points.
+            // area = -1 → "area doesn't apply" sentinel. FactorCalculator::kpiPoint
+            // short-circuits past both the area adjustment AND the factor/case
+            // multipliers in this branch (KPI = baseline × scale, nothing else).
             [
                 'client'     => 'Acme Holdings',
                 'name'       => 'Acme Advisory Retainer',

@@ -520,7 +520,7 @@
                     this.rows.forEach(r => {
                         if (r.client_id === row.client_id) r[`client_${field}`] = value;
                     });
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
 
             async saveProject(row, field, value) {
@@ -534,7 +534,7 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
 
             async createClient() {

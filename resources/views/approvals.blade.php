@@ -146,10 +146,26 @@
                                         this.saved = fresh.review_note ?? '';
                                         this.draft = this.saved;
                                         this.editing = false;
-                                    } catch (e) { alert(e.message); }
+                                    } catch (e) { toast(e.message, "error"); }
                                     finally { this.busy = false; }
                                 },
                                 cancel() { this.draft = this.saved; this.editing = false; },
+                                deleting: false,
+                                async destroy() {
+                                    if (! confirm('Delete this request from history? This cannot be undone.')) return;
+                                    this.deleting = true;
+                                    try {
+                                        const res = await fetch(`/case-requests/{{ $r->id }}`, {
+                                            method: 'DELETE',
+                                            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                                        });
+                                        if (!res.ok) {
+                                            const body = await res.json().catch(() => ({}));
+                                            throw new Error(body.message || 'failed');
+                                        }
+                                        this.$root.remove();
+                                    } catch (e) { toast(e.message, "error"); this.deleting = false; }
+                                },
                              }"
                              class="px-4 py-3 hover:bg-slate-50/60 transition">
                         {{-- Summary row --}}
@@ -224,6 +240,18 @@
                                     Decided by {{ $r->reviewer?->name ?? '—' }} · {{ optional($r->reviewed_at)?->format('Y-m-d H:i') }}
                                 </div>
                             </div>
+
+                            @if(auth()->user()?->hasRole('admin'))
+                            {{-- Admin-only: prune an old request from history --}}
+                            <div class="md:col-span-2 flex justify-end">
+                                <button @click="destroy()" :disabled="deleting" type="button"
+                                        class="inline-flex items-center gap-1.5 text-[11px] font-medium text-rose-600 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-50 rounded-lg px-2.5 py-1 transition">
+                                    <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                                    <span x-show="!deleting">Delete request</span>
+                                    <span x-show="deleting" x-cloak>Deleting…</span>
+                                </button>
+                            </div>
+                            @endif
                         </div>
                     </article>
                 @endforeach
@@ -253,7 +281,7 @@
                     // Reload so the card disappears and the recent list updates server-side.
                     location.reload();
                 } catch (e) {
-                    alert(e.message);
+                    toast(e.message, "error");
                 } finally {
                     this.busy[id] = false;
                 }

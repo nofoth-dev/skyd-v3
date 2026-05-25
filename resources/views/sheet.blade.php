@@ -8,7 +8,7 @@
 
     $me = auth()->user();
     $isAdmin              = $me?->hasRole('admin') ?? false;
-    $canPickEmployee      = $me?->hasRole('admin', 'pm', 'finance', 'business developer');
+    $canPickEmployee      = $me?->hasRole('admin', 'pm', 'accountant', 'business developer');
     $canEditCaseDirectly  = $me?->hasRole('admin', 'pm');
     $canReorder           = $me?->hasRole('admin', 'pm');
 
@@ -822,7 +822,7 @@
                     await this.refreshQueue(taskIds);
                 } catch (e) {
                     console.error('Reorder failed', e);
-                    alert('Reorder failed: ' + e.message);
+                    toast('Reorder failed: ' + e.message, "error");
                 }
             },
             async refreshQueue(taskIds) {
@@ -1012,7 +1012,7 @@
                     row.delay_to_task_ratio = this.computeDelayToTask(row);
                 } catch (e) {
                     console.error('Save failed', e);
-                    alert('Save failed: ' + e.message);
+                    toast('Save failed: ' + e.message, "error");
                 } finally {
                     row._saving = false;
                 }

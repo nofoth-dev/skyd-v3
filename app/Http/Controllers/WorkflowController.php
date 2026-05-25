@@ -79,4 +79,30 @@ class WorkflowController extends Controller
 
         return response()->json(null, 204);
     }
+
+    /**
+     * Pull any new template tasks into this workflow (non-destructive).
+     * Useful when admin adds a task to e.g. the Diamond template after
+     * Diamond was already applied to existing projects.
+     */
+    public function syncTemplate(Workflow $workflow): JsonResponse
+    {
+        $this->authorizeManager();
+
+        if (! $workflow->template_id) {
+            return response()->json([
+                'message' => 'This workflow was not created from a template, nothing to sync.',
+            ], 422);
+        }
+
+        $report = $workflow->syncFromTemplate();
+
+        return response()->json([
+            'added_count'    => count($report['added']),
+            'added'          => array_map(fn ($t) => ['id' => $t->id, 'name' => $t->name], $report['added']),
+            'reordered'      => $report['reordered'],
+            'edges_synced'   => $report['edges_synced'] ?? 0,
+            'kept_custom'    => $report['kept_custom'],
+        ]);
+    }
 }

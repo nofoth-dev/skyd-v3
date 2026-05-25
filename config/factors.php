@@ -57,26 +57,20 @@ return [
      *
      *   KPI = (Baseline × kpi_scale)
      *         × [ 1 + (Area − area_baseline) / area_span ]
-     *         × kpi_case_factor
+     *         × TSR.factor          (column H, defaults to 1.0)
      *
      *   Expected Time (column L) = KPI / kpi_scale  (defaults to fallback_hours
      *     when KPI is null/leave).
      *
      * The "Base line Time(400)" column on each TSR is `tsrs.expect_hours`.
-     * These factors are SEPARATE from the case factors above — the sheet
-     * applies different numbers for engineer KPI vs. client-promised hours.
+     * Task-level case (edit/redesign) is intentionally NOT in this formula —
+     * the sheet only applies case to K (client hours), not to KPI scoring.
      */
     'kpi' => [
-        'scale'           => 4,    // KPI Point = hours × 4
-        'fallback_hours'  => 8,    // default when KPI is null/leave
-        'area_baseline'   => 400,
-        'area_span'       => 800,  // (Area − 400) / 800 = linear adjustment
-        'missing_area_x'  => 2,    // ×2 fallback when project area is unknown
-        'case' => [
-            'Normal'   => 1.00,
-            'edit'     => 0.35,
-            'redesign' => 0.80,
-        ],
+        'scale'          => 4,    // KPI Point = hours × 4
+        'fallback_hours' => 8,    // default when KPI is null/leave
+        'area_baseline'  => 400,
+        'area_span'      => 800,  // (Area − 400) / 800 = linear adjustment
     ],
 
 ];

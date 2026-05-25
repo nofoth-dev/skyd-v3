@@ -145,6 +145,14 @@ class WorkflowTemplateController extends Controller
 
         $task->prerequisites()->sync($clean);
 
+        // Pivot mutations don't fire WorkflowTemplateTask::saved, so the
+        // booted() cascade in the model would miss this edit. Trigger it
+        // manually so the DAG rewiring lands on every live workflow that
+        // was instantiated from the parent template.
+        foreach ($task->template->workflows as $workflow) {
+            $workflow->syncFromTemplate();
+        }
+
         return response()->json($task->load('prerequisites:id,name'));
     }
 

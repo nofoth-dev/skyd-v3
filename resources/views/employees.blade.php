@@ -273,7 +273,7 @@
             },
             async removeRole(row, r) {
                 if (row.roles.length <= 1) {
-                    alert('A user must have at least one role.');
+                    toast('A user must have at least one role.', "error");
                     return;
                 }
                 const next = row.roles.filter(x => x !== r);
@@ -294,7 +294,7 @@
                     const fresh = await res.json();
                     row.roles = fresh.roles;
                     row.role  = fresh.role;
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             openPw(row) { this.pwTarget = row; this.pwNew = ''; this.pwError = ''; this.pwOpen = true; },
             closePw()   { this.pwOpen = false; this.pwTarget = null; this.pwNew = ''; this.pwError = ''; },
@@ -305,7 +305,7 @@
                     pm:                    'bg-indigo-100 text-indigo-700 ring-indigo-200',
                     engineer:              'bg-sky-100   text-sky-700   ring-sky-200',
                     freelancer:            'bg-violet-100 text-violet-700 ring-violet-200',
-                    finance:               'bg-emerald-100 text-emerald-700 ring-emerald-200',
+                    accountant:            'bg-emerald-100 text-emerald-700 ring-emerald-200',
                     'business developer':  'bg-amber-100 text-amber-700 ring-amber-200',
                 }[r] ?? 'bg-slate-100 text-slate-700 ring-slate-200';
             },
@@ -352,7 +352,7 @@
                         const body = await res.json().catch(() => ({}));
                         throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'save failed'));
                     }
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
 
             async toggleBlock(row) {
@@ -376,7 +376,7 @@
                         throw new Error(body.message || 'failed');
                     }
                     this.closePw();
-                    alert('Password updated.');
+                    toast('Password updated.', 'success');
                 } catch (e) { this.pwError = e.message; }
             },
 
@@ -385,7 +385,7 @@
                 const res = await fetch(`/users/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() }});
                 if (!res.ok) {
                     const body = await res.json().catch(() => ({}));
-                    alert(body.message || 'failed');
+                    toast(body.message || 'failed', "error");
                     return;
                 }
                 this.rows = this.rows.filter(r => r.id !== row.id);

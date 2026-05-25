@@ -69,16 +69,29 @@ class FactorCalculator
     }
 
     /**
-     * KPI Point per the master-sheet formula (column O):
+     * KPI Point per the master-sheet formula (column O) plus the task-level
+     * case factor that the firm wants reflected in engineer scoring:
      *
-     *   KPI = Baseline × 4 × [ 1 + (Area − 400) / 800 ] × kpiCaseFactor
+     *   KPI = Baseline × 4 × [ 1 + (Area − 400) / 800 ] × TSR.factor × case
+     *
+     *   - Baseline    = tsrs.expect_hours
+     *   - TSR.factor  = tsrs.factor (column H in the sheet, defaults to 1.0)
+     *   - case        = factors.case lookup (Normal 1.00 · edit 0.27 · redesign 0.79)
+     *
+     * The base formula is the sheet's. The case multiplier extends it: when
+     * a task drops to edit/redesign, the 4-rule case factor scales K down,
+     * and we mirror that drop in KPI so engineer scoring tracks the reduced
+     * scope. Normal (1.00) is the ideal case and leaves KPI unchanged.
      *
      * Edge cases mirror the sheet's IF/IF/ELSE ladder:
      *   - tsr method "leave" → null (no KPI for paid leave / off-day tasks)
-     *   - project area missing / 0 → Baseline × 4 × 2 (penalty fallback)
-     *   - project area === -1 (sentinel for "-") → Baseline × 4 (no area, no case)
-     *
-     * Returns null when the task has no TSR baseline OR is a "leave" task.
+     *   - project area === -1 (sentinel "-") → Baseline × 4
+     *       (the sheet's IF(M="-", I*4) branch drops every multiplier — H,
+     *       area AND case — so the task is scored on raw baseline only)
+     *   - project area missing / 0 → Baseline × 4 × TSR.factor × case
+     *       (sheet's M="" branch collapses algebraically to the area=400
+     *       result; the outer ×2 cancels the −0.5 from (0−400)/800 — NOT a
+     *       2× penalty as an older revision of this docblock claimed)
      */
     public function kpiPoint(WorkflowTask $task): ?float
     {
@@ -92,27 +105,29 @@ class FactorCalculator
             return null;
         }
 
-        $scale       = (float) config('factors.kpi.scale', 4);
-        $base        = $baseline * $scale;
-        $area        = $task->workflow?->project?->area;
-        $areaBase    = (float) config('factors.kpi.area_baseline', 400);
-        $areaSpan    = (float) config('factors.kpi.area_span', 800);
-        $missingMult = (float) config('factors.kpi.missing_area_x', 2);
+        $scale     = (float) config('factors.kpi.scale', 4);
+        $base      = $baseline * $scale;
+        $area      = $task->workflow?->project?->area;
+        $areaBase  = (float) config('factors.kpi.area_baseline', 400);
+        $areaSpan  = (float) config('factors.kpi.area_span', 800);
+        $tsrFactor = (float) ($task->tsr?->factor ?? 1.0);
 
-        // "-" sentinel: project explicitly says area doesn't apply.
+        // "-" sentinel: project explicitly says area doesn't apply. The
+        // sheet's M="-" branch strips every multiplier — keep parity here.
         if ($area === -1) {
             return round($base, 2);
         }
 
-        // Area missing / zero — fall back to the doubled baseline.
+        $caseFactor = $this->caseFactor($task->case ?? 'Normal');
+
+        // Area missing / zero — sheet collapses this to the area=400 result.
         if ($area === null || $area <= 0) {
-            return round($base * $missingMult, 2);
+            return round($base * $tsrFactor * $caseFactor, 2);
         }
 
-        $caseFactor = (float) (config("factors.kpi.case." . ($task->case ?? 'Normal')) ?? 1.0);
-        $areaAdj    = 1 + (((float) $area - $areaBase) / $areaSpan);
+        $areaAdj = 1 + (((float) $area - $areaBase) / $areaSpan);
 
-        return round($base * $areaAdj * $caseFactor, 2);
+        return round($base * $areaAdj * $tsrFactor * $caseFactor, 2);
     }
 
     /**

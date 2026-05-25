@@ -219,18 +219,25 @@ test('KPI: baseline 40, area 600, case Normal — applies linear area adjustment
     expect($this->factor->kpiPoint($task))->toEqualWithDelta(200.0, 0.01);
 });
 
-test('KPI: case edit uses kpi.case factor (0.35), NOT the four-rule factor (0.27)', function () {
-    // 40 × 4 × 1 × 0.35 = 56. If it used 0.27 (clientHours factor), it'd be 43.2.
+test('KPI: task case scales via the 4-rule case factor (Normal ideal, edit/redesign reduce)', function () {
+    // Baseline 40, area 400, TSR.factor 1 — case is the only varying multiplier.
+    //   Normal:   40 × 4 × 1 × 1 × 1.00 = 160
+    //   edit:     40 × 4 × 1 × 1 × 0.27 =  43.2
+    //   redesign: 40 × 4 × 1 × 1 × 0.79 = 126.4
     $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
-    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
-    expect($this->factor->kpiPoint($task))->toBe(56.0);
+    $normalTask   = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'Normal'])->setRelation('tsr', $tsr);
+    $editTask     = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
+    $redesignTask = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'redesign'])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($normalTask))->toBe(160.0);
+    expect($this->factor->kpiPoint($editTask))->toBe(43.2);
+    expect($this->factor->kpiPoint($redesignTask))->toBe(126.4);
 });
 
-test('KPI: case redesign uses kpi.case factor (0.80), NOT 0.79', function () {
-    // 40 × 4 × 1 × 0.80 = 128
-    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
-    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'redesign'])->setRelation('tsr', $tsr);
-    expect($this->factor->kpiPoint($task))->toBe(128.0);
+test('KPI: TSR.factor (column H) scales the result', function () {
+    // 40 × 4 × 1 × 0.5 = 80
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'factor' => 0.5, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->kpiPoint($task))->toBe(80.0);
 });
 
 test('KPI: leave method returns null', function () {
@@ -239,18 +246,19 @@ test('KPI: leave method returns null', function () {
     expect($this->factor->kpiPoint($task))->toBeNull();
 });
 
-test('KPI: area = -1 sentinel skips both area and case adjustments', function () {
-    // 40 × 4 = 160 (no area, no case)
-    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
-    $task = makeTask(['area' => -1], ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
+test('KPI: area = -1 sentinel skips both area and the TSR factor', function () {
+    // 40 × 4 = 160 (no area, no factor — matches sheet IF(M="-", I*4) branch)
+    $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'factor' => 0.5, 'case' => 'Normal']);
+    $task = makeTask(['area' => -1], ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
     expect($this->factor->kpiPoint($task))->toBe(160.0);
 });
 
-test('KPI: area = 0 falls back to baseline × scale × 2', function () {
-    // 40 × 4 × 2 = 320
+test('KPI: area = 0 collapses to the area=400 result (not a 2× penalty)', function () {
+    // 40 × 4 × 1 = 160 — same as area=400 because the sheet's M="" branch
+    // (((I*4) + (0-400)/800 × (I*4)) × H × 2) reduces algebraically to I*4*H.
     $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
     $task = makeTask(['area' => 0], ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
-    expect($this->factor->kpiPoint($task))->toBe(320.0);
+    expect($this->factor->kpiPoint($task))->toBe(160.0);
 });
 
 test('KPI: no baseline returns null', function () {

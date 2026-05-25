@@ -98,11 +98,21 @@ class WorkflowTaskController extends Controller
         $isManager = $this->canManageWorkflow();
         $isAssignee = $user && (int) $task->assigned_to === (int) $user->id;
 
+        // Accountant closes the engineer-side of payment-tied tasks once
+        // they've recorded the instalment on /payments-page. They behave
+        // like the assignee for the employee_status flip: their part is
+        // done. The phase/workflow status still requires admin/PM to mark
+        // it done before the cascade opens the next task.
+        $isAcctOnPaymentTask = ! $isManager
+            && ! $isAssignee
+            && $user?->canManagePayments()
+            && $task->loadMissing('tsr')->isFinancialTask();
+
         // Engineers/assignees may only touch their own employee_status. Anything
         // that affects the workflow itself (case, hours, assignment, dates) is
         // admin/PM only.
         if (! $isManager) {
-            if (! $isAssignee) {
+            if (! $isAssignee && ! $isAcctOnPaymentTask) {
                 throw new AuthorizationException('Only the assigned engineer can update their task status.');
             }
             // Locked tasks haven't been opened by the workflow yet (prereqs not

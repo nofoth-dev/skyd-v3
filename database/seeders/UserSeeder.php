@@ -33,7 +33,7 @@ class UserSeeder extends Seeder
             ['name' => 'Sirine Engineer',        'email' => 'sirine@skyd.om',         'role' => 'engineer',           'extra' => []],
             ['name' => 'Rayan Engineer',         'email' => 'rayan@skyd.om',          'role' => 'engineer',           'extra' => []],
             ['name' => 'Layla Freelancer',       'email' => 'layla@skyd.om',          'role' => 'freelancer',         'extra' => []],
-            ['name' => 'Abd al haleem Finance',  'email' => 'abd.al.haleem@skyd.om',  'role' => 'finance',            'extra' => []],
+            ['name' => 'Abd al haleem Accountant','email' => 'abd.al.haleem@skyd.om', 'role' => 'accountant',         'extra' => []],
             ['name' => 'Al azhar',               'email' => 'al.azhar@skyd.om',       'role' => 'business developer', 'extra' => []],
         ];
 

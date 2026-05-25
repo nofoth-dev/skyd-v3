@@ -3,222 +3,148 @@
 namespace Database\Seeders;
 
 use App\Models\Project;
-use App\Models\Subtask;
 use App\Models\TaskCaseRequest;
 use App\Models\Tsr;
 use App\Models\User;
 use App\Models\Workflow;
 use App\Models\WorkflowTask;
+use App\Models\WorkflowTemplate;
 use Illuminate\Database\Seeder;
 
 class WorkflowSeeder extends Seeder
 {
+    /**
+     * Seeds one workflow per main project by applying the matching template,
+     * then assigning each materialised task to a sensible person. Templates
+     * own the task list + DAG; this seeder owns demo-state polish (who's
+     * doing what, when, which task is in_progress, which has a pending
+     * case-change request waiting for /approvals).
+     *
+     *   Acme Studio Loft       → Golden  template (5 tasks)
+     *   Nile Townhouse         → Diamond template (12 tasks) + pending case request
+     *   Sahara Family Compound → VIP     template (28 tasks)
+     *
+     * Acme Advisory Retainer is intentionally left without a workflow so the
+     * SeederTest area=-1 KPI test can spin one up ad-hoc.
+     */
     public function run(): void
     {
         $users = User::all()->keyBy('email');
-        $tsrs  = Tsr::all()->keyBy('name');
 
-        // Email keys must match UserSeeder exactly — these are array lookups,
-        // not SQL queries, so case + domain mismatches silently return null
-        // and every seeded task ends up unassigned. Roster as of 2026-05-20:
-        //   khaled → khadija   (engineer rename)
-        //   sara   → nawar     (PM rename — Nawar also holds engineer secondary)
-        //   omar   → abd.al.haleem  (finance rename)
-        $eman    = $users->get('eman@skyd.om');
-        $khaled  = $users->get('khadija@skyd.om');   // was khaled@skyd.om
-        $layla   = $users->get('layla@skyd.om');
-        $pm      = $users->get('nawar@skyd.om');     // was sara@skyd.om
-        $omar    = $users->get('abd.al.haleem@skyd.om'); // was omar@skyd.om
+        $pm        = $users->get('nawar@skyd.om');
+        $eman      = $users->get('eman@skyd.om');
+        $khadija   = $users->get('khadija@skyd.om');
+        $mahmoud   = $users->get('mahmoud@skyd.om');
+        $sirine    = $users->get('sirine@skyd.om');
+        $rayan     = $users->get('rayan@skyd.om');
+        $layla     = $users->get('layla@skyd.om');
+        $engineers = collect([$eman, $khadija, $mahmoud, $sirine, $rayan, $layla])->filter()->values();
+
+        $byTemplate = [
+            'Acme Studio Loft'       => 'Golden',
+            'Nile Townhouse'         => 'Diamond',
+            'Sahara Family Compound' => 'VIP',
+        ];
 
         foreach (Project::all() as $project) {
+            $templateName = $byTemplate[$project->name] ?? null;
+            if (! $templateName) {
+                continue; // Advisory Retainer + anything else: no workflow.
+            }
+
             $existing = Workflow::where('project_id', $project->id)->first();
-            if ($existing && $existing->tasks()->exists()) {
+            if ($existing) {
+                continue; // re-seed: skip projects that already have a workflow.
+            }
+
+            $template = WorkflowTemplate::where('name', $templateName)->first();
+            if (! $template) {
                 continue;
             }
 
-            match ($project->name) {
-                'Acme HQ — Tower A'       => $this->seedAcmeFlat($project, $tsrs, $pm, $eman, $khaled, $omar),
-                'Nile Heights — Phase 1'  => $this->seedNileWithCaseRequest($project, $tsrs, $pm, $eman, $khaled, $omar),
-                'Sahara Villas'           => $this->seedSaharaPhased($project, $tsrs, $pm, $eman, $khaled, $layla, $omar),
-                default                   => null,
-            };
+            $workflow = $template->applyToProject($project);
+
+            $this->assignTasks($workflow, $project, $pm, $engineers);
+
+            // Diamond demo gets a pending case-change request so the
+            // /approvals page has something to render for admin/PM users.
+            if ($templateName === 'Diamond' && $eman) {
+                $this->seedPendingCaseRequest($workflow, $eman);
+            }
+
+            // Nudge one task into "in_progress" per workflow so the sheet
+            // / dashboard has live work to show on the seed.
+            $this->markFirstOpenInProgress($workflow);
         }
     }
 
     /**
-     * Acme — standard priority. Plain sequential chain, PM Oversight currently
-     * open. Demonstrates the baseline flat workflow.
+     * Assigns every task in the workflow. PM gets the contract / kick-off
+     * style tasks (TSR method = Resp, or "Client Contract" / "Visit" /
+     * "Moodboard" labels). Everything else round-robins across the engineers
+     * starting from the project id so each project gets a different lead.
      */
-    private function seedAcmeFlat(Project $project, $tsrs, $pm, $eman, $khaled, $omar): void
+    private function assignTasks(Workflow $workflow, Project $project, ?User $pm, $engineers): void
     {
-        $workflow = $this->makeWorkflow($project, 'sequential');
+        $base   = $project->start_date?->format('Y-m-d') ?? now()->format('Y-m-d');
+        $tasks  = $workflow->tasks()->with('tsr')->orderBy('order')->get();
+        $rotate = $project->id; // shift engineer-pick across projects
 
-        $chain = [
-            ['tsr' => 'PM Oversight',   'assignee' => $pm,     'status' => 'open',        'employee' => 'in_progress'],
-            ['tsr' => 'STRC. Design',   'assignee' => $eman,   'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'MEP / Arch 2-3', 'assignee' => $eman,   'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Facade F / N.V', 'assignee' => $khaled, 'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Land SH.D',      'assignee' => $khaled, 'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Cost Estimate',  'assignee' => $omar,   'status' => 'locked',      'employee' => 'to_do'],
-        ];
+        $isPmTask = function (?Tsr $tsr, string $name): bool {
+            if ($tsr && strcasecmp($tsr->method ?? '', 'Resp') === 0) return true;
+            return str_contains(strtolower($name), 'contract')
+                || str_contains(strtolower($name), 'meeting follow up');
+        };
 
-        foreach ($chain as $i => $row) {
-            $this->makeTask($workflow->id, null, $tsrs->get($row['tsr']), $row, $i, '2026-05-04');
-        }
-    }
+        foreach ($tasks as $i => $task) {
+            $assignee = $isPmTask($task->tsr, (string) $task->name) && $pm
+                ? $pm
+                : $engineers[($i + $rotate) % max($engineers->count(), 1)] ?? null;
 
-    /**
-     * Nile — priority tier. PM Oversight already done, STRC. Design is open
-     * and the engineer has filed a pending case-change request (edit). This
-     * exercises the approval flow and the "reason visible to admin/PM" UI.
-     */
-    private function seedNileWithCaseRequest(Project $project, $tsrs, $pm, $eman, $khaled, $omar): void
-    {
-        $workflow = $this->makeWorkflow($project, 'sequential');
-
-        $chain = [
-            ['tsr' => 'PM Oversight',   'assignee' => $pm,     'status' => 'done',        'employee' => 'done'],
-            ['tsr' => 'STRC. Design',   'assignee' => $eman,   'status' => 'in_progress', 'employee' => 'in_progress'],
-            ['tsr' => 'MEP / Arch 2-3', 'assignee' => $eman,   'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Facade F / N.V', 'assignee' => $khaled, 'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Land SH.D',      'assignee' => $khaled, 'status' => 'locked',      'employee' => 'to_do'],
-            ['tsr' => 'Cost Estimate',  'assignee' => $omar,   'status' => 'locked',      'employee' => 'to_do'],
-        ];
-
-        $tasks = [];
-        foreach ($chain as $i => $row) {
-            $tasks[$row['tsr']] = $this->makeTask($workflow->id, null, $tsrs->get($row['tsr']), $row, $i, '2026-05-04');
-        }
-
-        // Engineer flags a scope change on the in-progress task — admins/PMs
-        // can see the reason inline and act on it from /approvals.
-        TaskCaseRequest::create([
-            'task_id'      => $tasks['STRC. Design']->id,
-            'requested_by' => $eman->id,
-            'from_case'    => 'Normal',
-            'to_case'      => 'edit',
-            'reason'       => 'Client revised the column grid after the kick-off review. Treating this as a scope edit, not a full redesign.',
-            'status'       => 'pending',
-        ]);
-    }
-
-    /**
-     * Sahara — critical priority. Demonstrates the prerequisite DAG model:
-     *   PM Oversight (root)
-     *     └─▶ STRC. Design        ─┐
-     *     └─▶ MEP / Arch 2-3 phase ┴─▶ Facade ─┐
-     *                                          ├─▶ Cost Estimate
-     *                                Land SH.D ┘   (waits for BOTH)
-     * MEP/Arch phase has 4 parallel subtasks (MEP-2, MEP-3, Arch-2, Arch-3)
-     * that split its hours equally. STRC. Design and the MEP phase both
-     * unlock when PM Oversight is done — they run in parallel. Cost Estimate
-     * has TWO upstream prereqs and only opens once both finish.
-     */
-    private function seedSaharaPhased(Project $project, $tsrs, $pm, $eman, $khaled, $layla, $omar): void
-    {
-        $workflow = $this->makeWorkflow($project, 'sequential');
-        $base = '2026-05-10';
-
-        $pmTask = $this->makeTask($workflow->id, null, $tsrs->get('PM Oversight'), [
-            'assignee' => $pm, 'status' => 'done', 'employee' => 'done',
-        ], 0, $base);
-
-        $strc = $this->makeTask($workflow->id, null, $tsrs->get('STRC. Design'), [
-            'assignee' => $eman, 'status' => 'open', 'employee' => 'in_progress',
-        ], 1, $base);
-
-        // Creating the main task auto-creates the 4 subtasks via the model
-        // hook (MEP — Floor 2/3, Arch — Floor 2/3 are registered as subtask
-        // TSRs under MEP / Arch 2-3). Then we patch each auto-created row
-        // with its specific assignee and status.
-        $mepPhase = $this->makeTask($workflow->id, null, $tsrs->get('MEP / Arch 2-3'), [
-            'assignee' => $khaled, 'status' => 'in_progress', 'employee' => 'in_progress',
-        ], 2, $base);
-
-        $assignments = [
-            'MEP — Floor 2'  => ['assignee' => $khaled, 'status' => 'open', 'employee' => 'in_progress'],
-            'MEP — Floor 3'  => ['assignee' => $khaled, 'status' => 'open', 'employee' => 'to_do'],
-            'Arch — Floor 2' => ['assignee' => $eman,   'status' => 'open', 'employee' => 'to_do'],
-            'Arch — Floor 3' => ['assignee' => $eman,   'status' => 'open', 'employee' => 'to_do'],
-        ];
-        foreach ($mepPhase->subtasks()->get() as $i => $sub) {
-            $a = $assignments[$sub->name] ?? null;
-            if (! $a) continue;
-            $sub->update([
-                'assigned_to'     => $a['assignee']?->id,
-                'assigned_date'   => date('Y-m-d', strtotime($base . " +{$i} days")),
-                'status'          => $a['status'],
-                'employee_status' => $a['employee'],
-                'opened_at'       => now(),
-                'started_at'      => $a['employee'] === 'in_progress' ? now() : null,
+            $task->update([
+                'assigned_to'   => $assignee?->id,
+                'assigned_date' => date('Y-m-d', strtotime($base . " +{$i} days")),
             ]);
         }
-
-        $facade = $this->makeTask($workflow->id, null, $tsrs->get('Facade F / N.V'), [
-            'assignee' => $layla, 'status' => 'locked', 'employee' => 'to_do',
-        ], 3, $base);
-
-        $land = $this->makeTask($workflow->id, null, $tsrs->get('Land SH.D'), [
-            'assignee' => $khaled, 'status' => 'locked', 'employee' => 'to_do',
-        ], 4, $base);
-
-        $cost = $this->makeTask($workflow->id, null, $tsrs->get('Cost Estimate'), [
-            'assignee' => $omar, 'status' => 'locked', 'employee' => 'to_do',
-        ], 5, $base);
-
-        // Wire the prereq edges. PM Oversight unlocks both Design tracks.
-        // Facade waits for the MEP phase (and STRC). Land waits on STRC.
-        // Cost Estimate waits for both Facade AND Land — it can't open
-        // until they're both done.
-        $strc->prerequisites()->sync([$pmTask->id]);
-        $mepPhase->prerequisites()->sync([$pmTask->id]);
-        $facade->prerequisites()->sync([$strc->id, $mepPhase->id]);
-        $land->prerequisites()->sync([$strc->id]);
-        $cost->prerequisites()->sync([$facade->id, $land->id]);
     }
 
-    private function makeWorkflow(Project $project, string $mode = 'sequential'): Workflow
+    /**
+     * Promotes the first 'open' task to 'in_progress' so the demo has
+     * obvious live work. Idempotent — re-running over an in_progress flow
+     * is a no-op (the first task is no longer "open").
+     */
+    private function markFirstOpenInProgress(Workflow $workflow): void
     {
-        // $mode is accepted for call-site compatibility but ignored — gating
-        // is per-task via prerequisites now, not a workflow-level setting.
-        // The seeded chains (PM Oversight → STRC → MEP → Facade → Land →
-        // Cost) match the VIP template tasks 1:1, so link the workflow back
-        // to that template — otherwise WorkflowTemplate::workflows_count
-        // reads 0 across the dashboard / templates page even though three
-        // projects are clearly running it.
-        $vipTemplateId = \App\Models\WorkflowTemplate::where('name', 'VIP')->value('id');
+        $task = $workflow->tasks()->where('status', 'open')->orderBy('order')->first();
+        if (! $task) return;
 
-        return Workflow::updateOrCreate(
-            ['project_id' => $project->id],
-            [
-                'name'        => $project->name . ' — Main Workflow',
-                'template_id' => $vipTemplateId,
-                'status'      => 'in_progress',
-                'started_at'  => now(),
-            ]
-        );
-    }
-
-    private function makeTask(int $workflowId, ?int $parentId, ?Tsr $tsr, array $row, int $order, string $base): WorkflowTask
-    {
-        // $parentId is accepted for call-site compatibility but ignored —
-        // root tasks no longer have a parent (subtasks live in their own
-        // table now).
-        $task = WorkflowTask::create([
-            'workflow_id'     => $workflowId,
-            'tsr_id'          => $tsr?->id,
-            'name'            => $tsr?->name ?? 'Untitled task',
-            'order'           => $order,
-            'case'            => 'Normal',
-            'assigned_to'     => $row['assignee']?->id,
-            'assigned_date'   => date('Y-m-d', strtotime($base . " +{$order} days")),
-            'status'          => $row['status'] ?? 'locked',
-            'employee_status' => $row['employee'] ?? 'to_do',
-            'opened_at'       => in_array($row['status'] ?? '', ['open', 'in_progress', 'done'], true) ? now() : null,
-            'started_at'      => in_array($row['status'] ?? '', ['in_progress', 'done'], true) ? now() : null,
-            'completed_at'    => ($row['status'] ?? '') === 'done' ? now() : null,
+        $task->update([
+            'status'          => 'in_progress',
+            'employee_status' => 'in_progress',
+            'started_at'      => now(),
         ]);
+    }
 
-        return $task;
+    /**
+     * Stages a pending case-change request on the workflow's first non-Resp
+     * technical task. Exercises the /approvals flow for admin/PM.
+     */
+    private function seedPendingCaseRequest(Workflow $workflow, User $engineer): void
+    {
+        $task = $workflow->tasks()
+            ->whereHas('tsr', fn ($q) => $q->where('method', '!=', 'Resp'))
+            ->orderBy('order')
+            ->first();
+
+        if (! $task) return;
+
+        TaskCaseRequest::create([
+            'task_id'      => $task->id,
+            'requested_by' => $engineer->id,
+            'from_case'    => 'Normal',
+            'to_case'      => 'edit',
+            'reason'       => 'Client revised the massing brief after kick-off. Treating this as a scope edit, not a full redesign.',
+            'status'       => 'pending',
+        ]);
     }
 }

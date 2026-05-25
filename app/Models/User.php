@@ -21,7 +21,7 @@ class User extends Authenticatable
     public const ROLES = [
         'admin',
         'engineer',
-        'finance',
+        'accountant',
         'freelancer',
         'pm',
         'business developer',
@@ -109,6 +109,27 @@ class User extends Authenticatable
 
     public function canEditTaskBudget(): bool
     {
-        return $this->hasRole('admin', 'pm', 'finance');
+        return $this->hasRole('admin', 'pm', 'accountant');
+    }
+
+    /**
+     * Can OPEN /payments-page and read every project's ledger. Admins/PMs
+     * use this for oversight; accountant uses it for actual work. Strictly
+     * read-only — every mutation gate goes through canManagePayments below.
+     */
+    public function canViewPayments(): bool
+    {
+        return $this->hasRole('admin', 'pm', 'accountant');
+    }
+
+    /**
+     * Can CREATE / EDIT / DELETE payment rows and mark instalments received.
+     * Restricted to the accountant — admin/PM can see what's happening but
+     * shouldn't be moving money figures around the ledger. Keep these two
+     * gates in lockstep with PaymentController and the payments view.
+     */
+    public function canManagePayments(): bool
+    {
+        return $this->hasRole('accountant');
     }
 }

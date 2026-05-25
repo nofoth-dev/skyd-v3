@@ -118,7 +118,7 @@
                      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
                      // Priority changes recompute client hours; LOD/area only shift the actual Q chain. Either way the server has new numbers — reload to pick them up.
                      location.reload();
-                 } catch (e) { alert(e.message); this.saving = false; }
+                 } catch (e) { toast(e.message, "error"); this.saving = false; }
              }
          }">
         <a href="{{ route('projects.page') }}" class="text-slate-500 hover:text-slate-700">← All projects</a>
@@ -276,6 +276,33 @@
                         <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                         Structure managed in template
                     </a>
+                    @if($canManageWorkflowStatus)
+                        {{-- Pulls any template tasks added after this workflow
+                             was instantiated (templates are normally a one-shot
+                             clone at apply-time). Non-destructive: only adds. --}}
+                        <button type="button"
+                                onclick="(async () => {
+                                    const res = await fetch('/workflows/{{ $workflow->id }}/sync-template', {
+                                        method: 'POST',
+                                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }
+                                    });
+                                    if (!res.ok) { toast((await res.json().catch(() => ({}))).message || 'Sync failed.', "error"); return; }
+                                    const body = await res.json();
+                                    const parts = [];
+                                    if (body.added_count  > 0) parts.push(`added ${body.added_count} task(s): ${body.added.map(t => t.name).join(', ')}`);
+                                    if (body.reordered    > 0) parts.push(`reordered ${body.reordered} task(s)`);
+                                    if (body.edges_synced > 0) parts.push(`rewired ${body.edges_synced} prerequisite chain(s)`);
+                                    if (body.kept_custom  > 0) parts.push(`kept ${body.kept_custom} custom task(s) at the end`);
+                                    if (parts.length === 0) { toast('Already in sync — workflow already matches the template.', 'info'); return; }
+                                    toast('Synced: ' + parts.join(' · '), 'success');
+                                    location.reload();
+                                })()"
+                                class="text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 rounded-lg px-2 py-1 inline-flex items-center gap-1"
+                                title="Pull in any template tasks that were added after this workflow was created (non-destructive — only adds, never removes).">
+                            <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                            Sync template
+                        </button>
+                    @endif
                 @else
                     <span class="text-[11px] text-slate-400 italic">Blank workflow — apply a template from the Templates page to populate tasks.</span>
                 @endif
@@ -384,7 +411,7 @@
                     </div>
                 </template>
                 <template x-if="topLevel().length > 0">
-                    <div class="flex flex-col items-center pb-2">
+                    <div class="flex flex-col items-center pb-2 overflow-x-auto w-full">
 
                         {{-- Start node --}}
                         <div class="flex flex-col items-center">
@@ -394,117 +421,159 @@
                             <span class="text-[10px] uppercase tracking-widest text-slate-400 mt-1.5">Start</span>
                         </div>
 
-                        <div class="h-6 w-px bg-slate-300"></div>
+                        {{-- Layered DAG: matches the template page so admins
+                             see the same fork/join structure they wired up on
+                             /templates. Each "layer" is the longest-path
+                             distance from any root prereq; tasks in the same
+                             layer run in parallel. --}}
+                        <template x-for="(layer, li) in layeredTasks()" :key="`layer-${li}`">
+                            <div class="flex flex-col items-center w-full">
 
-                        {{-- Phases stacked vertically, with subtasks branched off to the side. --}}
-                        <div class="flex flex-col items-center w-full max-w-3xl">
-                            <template x-for="(phase, i) in topLevel()" :key="phase.id">
-                                <div class="flex flex-col items-center w-full">
-                                    <div :class="`lift-in lift-in-${(i % 5) + 1}`" class="w-full">
-                                        <div class="relative bg-white rounded-2xl border-2 shadow-sm px-4 py-3 mx-auto w-72 transition hover:shadow-lg hover:-translate-y-0.5"
-                                             :class="phaseRing(phase)">
-                                            <div class="absolute -top-3 -left-3 h-8 w-8 rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white flex items-center justify-center text-[12px] font-semibold shadow-md ring-2 ring-white">
-                                                <span x-text="i + 1"></span>
-                                            </div>
-                                            <div class="flex items-center gap-1.5 mb-1">
-                                                <span class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
-                                                      :class="statusChip(phase.status)" x-text="phase.status"></span>
-                                                <span x-show="phase.method"
-                                                      class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600"
-                                                      x-text="phase.method"></span>
-                                                <span x-show="phase.expected_hours" class="ml-auto text-[10px] tabular-nums text-slate-500">
-                                                    <span x-text="phase.expected_hours"></span>h
-                                                </span>
-                                            </div>
-                                            <div class="text-sm font-semibold leading-tight" x-text="phase.name"></div>
-                                            <div class="text-[10px] text-slate-500 mt-0.5 truncate" x-text="phase.assignee_name ?? '—'"></div>
-                                            <template x-if="phase.prerequisites && phase.prerequisites.length > 0">
-                                                <div class="mt-1 flex items-center gap-1 text-[9px]">
-                                                    <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700"
-                                                          :title="`Opens only after: ${phase.prerequisites.map(p => p.name).join(', ')}`">
-                                                        ↳ after <span x-text="phase.prerequisites.map(p => p.name).join(', ')"></span>
-                                                    </span>
-                                                </div>
+                                {{-- Connector trunk + fan when this layer has more than one card --}}
+                                <div class="flex flex-col items-center" aria-hidden="true">
+                                    <div class="h-6 w-px bg-slate-300"></div>
+                                    <template x-if="layer.length > 1">
+                                        <svg :viewBox="`0 0 ${Math.max(layer.length * 300, 300)} 28`"
+                                             :style="`width: ${Math.max(layer.length * 300, 300)}px; height: 28px;`"
+                                             fill="none" stroke="#cbd5e1" stroke-width="2">
+                                            <line :x1="150" :y1="0" :x2="layer.length * 300 - 150" :y2="0" />
+                                            <template x-for="(_, ci) in layer" :key="ci">
+                                                <line :x1="150 + ci * 300" :y1="0" :x2="150 + ci * 300" :y2="28" />
                                             </template>
-                                            @if($canManageWorkflowStatus)
-                                                <div class="mt-2 flex items-center gap-1 pt-2 border-t border-slate-100">
-                                                    <button x-show="phase.status === 'open'" @click="startTask(phase)"
-                                                            class="text-[10px] px-2 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100">Start</button>
-                                                    {{-- Phase can only be marked done when EVERY subtask is done. --}}
-                                                    <button x-show="phase.status !== 'done' && phase.status !== 'locked'"
-                                                            :disabled="pendingSubsOf(phase) > 0"
-                                                            @click="completeTask(phase)"
-                                                            class="text-[10px] px-2 py-0.5 rounded transition"
-                                                            :class="pendingSubsOf(phase) > 0
-                                                                ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
-                                                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
-                                                            :title="pendingSubsOf(phase) > 0
-                                                                ? `${pendingSubsOf(phase)} subtask(s) still open — finish them first.`
-                                                                : 'Mark phase done'">
-                                                        <span x-show="pendingSubsOf(phase) === 0">Mark phase done</span>
-                                                        <span x-show="pendingSubsOf(phase) > 0">
-                                                            <span x-text="pendingSubsOf(phase)"></span> subtask(s) left
+                                        </svg>
+                                    </template>
+                                </div>
+
+                                {{-- Layer label --}}
+                                <div class="text-[9px] uppercase tracking-[0.25em] text-slate-400 mb-2">
+                                    Layer <span x-text="li + 1"></span>
+                                    <span x-show="layer.length > 1" class="text-violet-600"> · parallel</span>
+                                </div>
+
+                                {{-- Cards in this layer side-by-side --}}
+                                <div class="flex items-start justify-center gap-6">
+                                    <template x-for="(phase, ci) in layer" :key="phase.id">
+                                        <div class="flex flex-col items-center w-72 shrink-0">
+                                            <div :class="`lift-in lift-in-${(ci % 5) + 1}`" class="w-full">
+                                                <div class="relative bg-white rounded-2xl border-2 shadow-sm px-4 py-3 transition hover:shadow-lg hover:-translate-y-0.5"
+                                                     :class="phaseRing(phase)">
+                                                    <div class="absolute -top-3 -left-3 h-8 w-8 rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white flex items-center justify-center text-[12px] font-semibold shadow-md ring-2 ring-white">
+                                                        <span x-text="phase.order ?? '?'"></span>
+                                                    </div>
+                                                    <div class="flex items-center gap-1.5 mb-1">
+                                                        <span class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
+                                                              :class="statusChip(phase.status)" x-text="phase.status"></span>
+                                                        <span x-show="phase.method"
+                                                              class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600"
+                                                              x-text="phase.method"></span>
+                                                        <span x-show="phase.expected_hours" class="ml-auto text-[10px] tabular-nums text-slate-500">
+                                                            <span x-text="phase.expected_hours"></span>h
                                                         </span>
-                                                    </button>
-                                                </div>
-                                            @endif
-                                        </div>
-                                    </div>
+                                                    </div>
+                                                    <div class="text-sm font-semibold leading-tight" x-text="phase.name"></div>
+                                                    <div class="text-[10px] text-slate-500 mt-0.5 truncate" x-text="phase.assignee_name ?? '—'"></div>
 
-                                    {{-- Subtasks branch off horizontally from the phase card. --}}
-                                    <template x-if="subtasksOf(phase).length > 0">
-                                        <div class="relative w-full max-w-3xl mt-2 mb-1 self-center">
-                                            {{-- Vertical trunk down the left side of the subtask list --}}
-                                            <div class="ml-[calc(50%-9rem)] pl-6 relative">
-                                                <div class="absolute left-0 top-0 bottom-2 w-px bg-slate-300" aria-hidden="true"></div>
-
-                                                <div class="text-[9px] uppercase tracking-widest text-slate-400 mb-1.5">
-                                                    Subtasks (<span x-text="subtasksOf(phase).length"></span>) ·
-                                                    share <strong x-text="phase.expected_hours ? Math.round((phase.expected_hours / subtasksOf(phase).length) * 100) / 100 : '—'"></strong>h each
-                                                </div>
-
-                                                <div class="space-y-1.5">
-                                                    <template x-for="sub in subtasksOf(phase)" :key="sub.id">
-                                                        <div class="relative pl-5">
-                                                            {{-- Horizontal branch tick into each subtask --}}
-                                                            <div class="absolute left-0 top-3 w-5 h-px bg-slate-300" aria-hidden="true"></div>
-                                                            <div class="bg-white rounded-lg border-2 px-2.5 py-1.5 text-[12px] shadow-sm"
-                                                                 :class="phaseRing(sub)">
-                                                                <div class="flex items-center justify-between gap-1.5">
-                                                                    <span class="font-semibold truncate" x-text="sub.name"></span>
-                                                                    <span class="shrink-0 text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
-                                                                          :class="statusChip(sub.status)" x-text="sub.status"></span>
-                                                                </div>
-                                                                <div class="flex items-center justify-between text-[10px] text-slate-500 mt-0.5">
-                                                                    <span x-text="sub.assignee_name ?? 'unassigned'"></span>
-                                                                    <span x-show="sub.expected_hours != null" class="tabular-nums text-slate-400"
-                                                                          :title="`Auto-sliced from phase: ${phase.expected_hours}h / ${subtasksOf(phase).length}`">
-                                                                        <span x-text="sub.expected_hours"></span>h · auto
-                                                                    </span>
-                                                                </div>
-                                                            </div>
+                                                    {{-- Upstream prereqs --}}
+                                                    <template x-if="(phase.prerequisites ?? []).length > 0">
+                                                        <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                                                            <span class="text-[9px] uppercase tracking-widest text-amber-700">↳ after</span>
+                                                            <template x-for="p in phase.prerequisites" :key="p.id">
+                                                                <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 ring-1 ring-amber-200"
+                                                                      x-text="p.name"></span>
+                                                            </template>
                                                         </div>
                                                     </template>
+                                                    <template x-if="(phase.prerequisites ?? []).length === 0">
+                                                        <div class="mt-1.5 text-[10px] text-emerald-700">↳ entry · opens at start</div>
+                                                    </template>
+
+                                                    {{-- Downstream "→ unlocks" --}}
+                                                    <template x-if="dependentsOfTask(phase.id).length > 0">
+                                                        <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                                                            <span class="text-[9px] uppercase tracking-widest text-sky-700">→ unlocks</span>
+                                                            <template x-for="d in dependentsOfTask(phase.id)" :key="d.id">
+                                                                <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-700 ring-1 ring-sky-200"
+                                                                      x-text="d.name"></span>
+                                                            </template>
+                                                        </div>
+                                                    </template>
+
+                                                    @if($canManageWorkflowStatus)
+                                                        <div class="mt-2 flex items-center gap-1 pt-2 border-t border-slate-100">
+                                                            <button x-show="phase.status === 'open'" @click="startTask(phase)"
+                                                                    class="text-[10px] px-2 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100">Start</button>
+                                                            <button x-show="phase.status !== 'done' && phase.status !== 'locked'"
+                                                                    :disabled="pendingSubsOf(phase) > 0"
+                                                                    @click="completeTask(phase)"
+                                                                    class="text-[10px] px-2 py-0.5 rounded transition"
+                                                                    :class="pendingSubsOf(phase) > 0
+                                                                        ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                                                                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
+                                                                    :title="pendingSubsOf(phase) > 0
+                                                                        ? `${pendingSubsOf(phase)} subtask(s) still open — finish them first.`
+                                                                        : 'Mark phase done'">
+                                                                <span x-show="pendingSubsOf(phase) === 0">Mark phase done</span>
+                                                                <span x-show="pendingSubsOf(phase) > 0">
+                                                                    <span x-text="pendingSubsOf(phase)"></span> subtask(s) left
+                                                                </span>
+                                                            </button>
+                                                        </div>
+                                                    @endif
                                                 </div>
                                             </div>
-                                        </div>
-                                    </template>
 
-                                    {{-- Vertical connector to next phase --}}
-                                    <template x-if="i < topLevel().length - 1">
-                                        <div class="flex flex-col items-center" aria-hidden="true">
-                                            <div class="h-6 w-px bg-slate-300"></div>
-                                            <svg class="h-3 w-3 text-slate-400 -mt-1" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
-                                            </svg>
-                                            <div class="h-2 w-px"></div>
+                                            {{-- Subtask branch — auto-derived from the parent's subtasks list. --}}
+                                            <template x-if="subtasksOf(phase).length > 0">
+                                                <div class="relative mt-2 mb-1 self-start ml-6">
+                                                    <div class="absolute left-0 top-0 bottom-2 w-px bg-slate-300" aria-hidden="true"></div>
+                                                    <div class="text-[9px] uppercase tracking-widest text-slate-400 mb-1 pl-4">
+                                                        Subtasks (<span x-text="subtasksOf(phase).length"></span>) ·
+                                                        share <strong x-text="phase.expected_hours ? Math.round((phase.expected_hours / subtasksOf(phase).length) * 100) / 100 : '—'"></strong>h each
+                                                    </div>
+                                                    <div class="space-y-1.5 pl-4">
+                                                        <template x-for="sub in subtasksOf(phase)" :key="sub.id">
+                                                            <div class="relative">
+                                                                <div class="absolute -left-4 top-2.5 w-4 h-px bg-slate-300" aria-hidden="true"></div>
+                                                                <div class="bg-white rounded-lg border-2 px-2.5 py-1.5 text-[12px] shadow-sm w-60"
+                                                                     :class="phaseRing(sub)">
+                                                                    <div class="flex items-center justify-between gap-1.5">
+                                                                        <span class="font-semibold truncate" x-text="sub.name"></span>
+                                                                        <span class="shrink-0 text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full"
+                                                                              :class="statusChip(sub.status)" x-text="sub.status"></span>
+                                                                    </div>
+                                                                    <div class="flex items-center justify-between text-[10px] text-slate-500 mt-0.5">
+                                                                        <span x-text="sub.assignee_name ?? 'unassigned'"></span>
+                                                                        <span x-show="sub.expected_hours != null" class="tabular-nums text-slate-400"
+                                                                              :title="`Auto-sliced from phase: ${phase.expected_hours}h / ${subtasksOf(phase).length}`">
+                                                                            <span x-text="sub.expected_hours"></span>h · auto
+                                                                        </span>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                            </template>
                                         </div>
                                     </template>
                                 </div>
-                            </template>
-                        </div>
+                            </div>
+                        </template>
 
-                        <div class="h-6 w-px bg-slate-300"></div>
+                        {{-- Merge fan into Done when last layer is parallel --}}
+                        <div class="flex flex-col items-center" aria-hidden="true">
+                            <template x-if="layeredTasks().length > 0 && layeredTasks()[layeredTasks().length - 1].length > 1">
+                                <svg :viewBox="`0 0 ${Math.max(layeredTasks()[layeredTasks().length-1].length * 300, 300)} 28`"
+                                     :style="`width: ${Math.max(layeredTasks()[layeredTasks().length-1].length * 300, 300)}px; height: 28px; margin-top: 4px;`"
+                                     fill="none" stroke="#cbd5e1" stroke-width="2">
+                                    <template x-for="(_, ci) in layeredTasks()[layeredTasks().length-1]" :key="ci">
+                                        <line :x1="150 + ci * 300" :y1="0" :x2="150 + ci * 300" :y2="28" />
+                                    </template>
+                                    <line :x1="150" :y1="28" :x2="layeredTasks()[layeredTasks().length-1].length * 300 - 150" :y2="28" />
+                                </svg>
+                            </template>
+                            <div class="h-6 w-px bg-slate-300"></div>
+                        </div>
 
                         {{-- Done node --}}
                         <div class="flex flex-col items-center">
@@ -515,7 +584,7 @@
                         </div>
 
                         <div class="mt-4 text-[11px] text-slate-400 text-center max-w-md">
-                            Phases gate on prerequisites · subtasks come from the TSR catalog and split the phase's hours equally.
+                            Layers reflect the DAG (same shape as the template diagram) · subtasks come from the TSR catalog and split the phase's hours equally.
                         </div>
                     </div>
                 </template>
@@ -843,6 +912,10 @@
         </div>
     @endif
 
+    {{-- Payments ledger lives only on /payments-page (accountant's workspace).
+         Project detail intentionally does NOT render it so engineers / PMs
+         opening a project don't see financial figures by default. --}}
+
     <script>
     function workflowPanel(initialRows, tsrs, employees, tsrEligibility, workflowId, lodAreaFactor) {
         return {
@@ -867,6 +940,43 @@
             // row.subtasks (the dedicated `subtasks` table).
             topLevel() {
                 return [...this.rows].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            },
+
+            // DAG layout — mirrors templates.blade.php so the project diagram
+            // groups tasks by their longest-path distance from a root and
+            // renders parallel branches side-by-side instead of as a single
+            // vertical chain. Same shape as the template diagram so admins
+            // see the same structure they wired up on /templates.
+            layerOf(task, seen = new Set()) {
+                if (!task) return 0;
+                if (seen.has(task.id)) return 0;
+                seen.add(task.id);
+                const prereqs = task.prerequisites ?? [];
+                if (prereqs.length === 0) return 0;
+                let max = 0;
+                for (const p of prereqs) {
+                    const up = this.rows.find(t => t.id === p.id);
+                    if (up) max = Math.max(max, this.layerOf(up, seen) + 1);
+                }
+                return max;
+            },
+            layeredTasks() {
+                const grouped = {};
+                for (const t of this.topLevel()) {
+                    const L = this.layerOf(t);
+                    (grouped[L] ||= []).push(t);
+                }
+                return Object.keys(grouped)
+                    .map(k => parseInt(k, 10))
+                    .sort((a, b) => a - b)
+                    .map(k => grouped[k]);
+            },
+            // One-hop downstream — what opens when this task finishes. Used
+            // for the "→ unlocks" badge below each card.
+            dependentsOfTask(taskId) {
+                return this.rows.filter(t =>
+                    (t.prerequisites ?? []).some(p => p.id === taskId)
+                );
             },
             subtasksOf(task) {
                 return (task.subtasks ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -1002,7 +1112,7 @@
                         actual_expected_finish: fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null,
                         delay_working_days:     fresh.delay_working_days,
                     });
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async startTask(row) {
                 await fetch(`/tasks/${row.id}/start`, { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
@@ -1015,7 +1125,7 @@
                 });
                 if (!res.ok) {
                     const body = await res.json().catch(() => ({}));
-                    alert(body.message || `Couldn't mark done (HTTP ${res.status}).`);
+                    toast(body.message || `Couldn't mark done (HTTP ${res.status}).`, "error");
                     return;
                 }
                 location.reload();
@@ -1041,7 +1151,7 @@
                         throw new Error(detail);
                     }
                 } catch (e) {
-                    alert(e.message);
+                    toast(e.message, "error");
                     // Reload so the dropdown re-syncs to the last persisted value.
                     location.reload();
                 }

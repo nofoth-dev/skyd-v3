@@ -52,13 +52,24 @@
         ]]);
     }
 
-    // Reports surface cross-employee KPI/delay data, so they're visible to
-    // managers + finance only. Engineers/freelancers don't see peer numbers.
-    if ($me?->hasRole('admin', 'pm', 'finance')) {
+    // Reports surface cross-employee KPI/delay data — visible to admin/PM
+    // who run delivery, and business developer who needs the sales/client
+    // angle. Engineers/freelancers/accountant don't see peer numbers.
+    if ($me?->hasRole('admin', 'pm', 'business developer')) {
         $nav[] = [
             'label' => 'Reports',
             'route' => 'reports.page',
             'icon'  => 'M3 3v18h18M7 14l3-3 4 4 5-6',
+        ];
+    }
+
+    // Payment ledger — accountant's workspace; admin/PM see it for
+    // oversight (read-only — they can't add or modify rows).
+    if ($me?->canViewPayments()) {
+        $nav[] = [
+            'label' => 'Payments',
+            'route' => 'payments.page',
+            'icon'  => 'M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
         ];
     }
 
@@ -410,6 +421,7 @@
                 if (k === 'case_request_created')   return '/approvals';
                 if (k === 'case_request_decided')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
                 if (k === 'adhoc_assigned')         return '/extras';
+                if (k === 'payment_ready')          return '/payments-page';
                 if (d.is_subtask || k === 'subtask_assigned' || k === 'subtask_opened') {
                     return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
                 }
@@ -436,6 +448,7 @@
                     adhoc_assigned:        'Extra',
                     case_request_created:  'Review',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'Approved' : 'Rejected',
+                    payment_ready:         'Payment',
                 }[k] || 'Note';
             },
             badgeClass(n) {
@@ -448,6 +461,7 @@
                     adhoc_assigned:        'bg-amber-100 text-amber-700',
                     case_request_created:  'bg-violet-100 text-violet-700',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700',
+                    payment_ready:         'bg-teal-100 text-teal-700',
                 }[k] || 'bg-slate-100 text-slate-600';
             },
             dotColor(n) {
@@ -460,6 +474,7 @@
                     adhoc_assigned:        'bg-amber-500',
                     case_request_created:  'bg-violet-500',
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-500' : 'bg-rose-500',
+                    payment_ready:         'bg-teal-500',
                 }[k] || 'bg-indigo-500';
             },
             titleFor(n) {
@@ -511,6 +526,56 @@
             },
         };
     }
+
+    // ===== Global toast system =====
+    // Replaces native window.alert() with non-blocking, type-coloured pop-ups
+    // that stack bottom-right and auto-dismiss. Every blade file calls this
+    // via window.toast(message, type) — keep the API stable so we don't have
+    // to revisit every fetch handler if we restyle.
+    //   toast(msg)              → info (slate)    · 3.5s
+    //   toast(msg, 'success')   → emerald         · 3.5s
+    //   toast(msg, 'error')     → rose            · 5.5s (longer so errors are readable)
+    (function () {
+        const styles = {
+            error:   { box: 'bg-rose-50 border-rose-200 text-rose-800',         icon: '⚠' },
+            success: { box: 'bg-emerald-50 border-emerald-200 text-emerald-800',icon: '✓' },
+            info:    { box: 'bg-white border-slate-200 text-slate-800',         icon: 'ℹ' },
+        };
+        let container;
+        function ensureContainer() {
+            if (container && document.body.contains(container)) return container;
+            container = document.createElement('div');
+            container.id = 'toast-container';
+            container.className = 'fixed bottom-6 right-6 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none';
+            document.body.appendChild(container);
+            return container;
+        }
+        function escapeHtml(s) {
+            const d = document.createElement('div');
+            d.textContent = String(s ?? '');
+            return d.innerHTML;
+        }
+        window.toast = function (message, type) {
+            type = type || 'info';
+            const s = styles[type] || styles.info;
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-lg text-sm transition-all duration-200 opacity-0 translate-x-4 ${s.box}`;
+            el.innerHTML = `
+                <div class="flex items-start gap-2.5">
+                    <span class="text-base leading-5 select-none" aria-hidden="true">${s.icon}</span>
+                    <span class="flex-1 leading-snug">${escapeHtml(message)}</span>
+                    <button type="button" class="text-slate-400 hover:text-slate-700 -mt-0.5 -mr-1 text-lg leading-none" aria-label="Dismiss">×</button>
+                </div>`;
+            ensureContainer().appendChild(el);
+            const close = () => {
+                el.classList.add('opacity-0', 'translate-x-4');
+                setTimeout(() => el.remove(), 220);
+            };
+            el.querySelector('button').addEventListener('click', close);
+            requestAnimationFrame(() => el.classList.remove('opacity-0', 'translate-x-4'));
+            setTimeout(close, type === 'error' ? 5500 : 3500);
+        };
+    })();
 </script>
 </body>
 </html>

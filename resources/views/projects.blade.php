@@ -444,7 +444,7 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
 
             // First click on the trash icon flips the row into "armed" state
@@ -475,11 +475,11 @@
                     } else {
                         row._deleting = false;
                         const body = await res.json().catch(() => ({}));
-                        alert(body.message || `Delete failed (HTTP ${res.status}).`);
+                        toast(body.message || `Delete failed (HTTP ${res.status}).`, "error");
                     }
                 } catch (e) {
                     row._deleting = false;
-                    alert(`Delete failed: ${e.message}`);
+                    toast(`Delete failed: ${e.message}`, "error");
                 }
             },
         };

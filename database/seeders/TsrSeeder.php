@@ -3,80 +3,138 @@
 namespace Database\Seeders;
 
 use App\Models\Tsr;
-use App\Models\User;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 class TsrSeeder extends Seeder
 {
+    /**
+     * Real catalog from Eman's master sheet (provided 2026-05-25).
+     *
+     * Columns: name | method | expect_hours (client-promised) | actual_hours.
+     * Method values in the source sheet ("Resp.", "Waterfull", "Agile",
+     * "Ops.", "Finance", "Complain") are normalised to the tsrs.method enum.
+     * Blank methods stay null; blank hours stay 0 / null.
+     *
+     * Two rows in the source share the name "SH.D (6)" — the second is the
+     * additional-iteration phase before "Add SH.D (1)", so it's renamed
+     * "SH.D (6) — Additional" to keep updateOrCreate's name-key unique.
+     */
     public function run(): void
     {
-        // Main TSRs: time-bearing task types used as top-level phases.
-        //   expect_hours = hours we promise the client (always >= actual).
-        //   actual_hours = real internal time the task typically takes.
-        // Subtask TSRs: pure labels for subtasks under a phase. They carry no
-        // hours of their own — workflow hours come from slicing the parent.
-        // Email keys must match UserSeeder. Engineer roster after the
-        // 2026-05-20 rename: eman, khadija, mahmoud, sirine, rayan, plus
-        // Nawar (PM with engineer secondary), Layla (freelancer), and
-        // Abd al haleem (finance) / Amar (admin) for the non-engineering
-        // TSRs. PM Oversight + Client Briefing stay PM-only; Cost Estimate
-        // stays finance-only — adding engineers to those would muddle the
-        // type intent. Engineers are added broadly to the technical TSRs
-        // so the eligibility picker reflects the full available roster.
-        $engineers = ['eman@skyd.om', 'khadija@skyd.om', 'mahmoud@skyd.om', 'sirine@skyd.om', 'rayan@skyd.om'];
+        DB::table('tsr_user')->delete();
+        Tsr::query()->delete();
 
-        $catalog = [
-            ['name' => 'MEP / Arch 2-3', 'method' => 'waterfall',      'kind' => 'main',    'expect_hours' => 40,  'actual_hours' => 14, 'eligible' => $engineers],
-            ['name' => 'Facade F / N.V', 'method' => 'waterfall',      'kind' => 'main',    'expect_hours' => 24,  'actual_hours' => 9,  'eligible' => [...$engineers, 'layla@skyd.om']],
-            ['name' => 'Land SH.D',      'method' => 'agile',          'kind' => 'main',    'expect_hours' => 16,  'actual_hours' => 5,  'eligible' => $engineers],
-            ['name' => 'STRC. Design',   'method' => 'waterfall',      'kind' => 'main',    'expect_hours' => 120, 'actual_hours' => 15, 'eligible' => $engineers],
-            ['name' => 'PM Oversight',   'method' => 'Resp',           'kind' => 'main',    'expect_hours' => 8,   'actual_hours' => 2,  'eligible' => ['nawar@skyd.om', 'amar@skyd.om']],
-            ['name' => 'Cost Estimate',  'method' => 'Finance',        'kind' => 'main',    'expect_hours' => 12,  'actual_hours' => 4,  'eligible' => ['abd.al.haleem@skyd.om']],
-
-            // method=leave: paid leave / off-day. FactorCalculator::kpiPoint
-            // returns null for these (the row shows up on the sheet but
-            // scores zero KPI). expect_hours stays 0 so K doesn't bill the
-            // client either. Every engineer + freelancer can log leave.
-            ['name' => 'Paid Leave',     'method' => 'leave',          'kind' => 'main',    'expect_hours' => 0,   'actual_hours' => null, 'eligible' => [...$engineers, 'layla@skyd.om']],
-
-            // method=Client Meeting: scheduled discussion with the client.
-            // TaskScheduler::delayToTaskRatio drops these from column T —
-            // a meeting "delay" isn't measurable engineering work.
-            ['name' => 'Client Briefing','method' => 'Client Meeting', 'kind' => 'main',    'expect_hours' => 4,   'actual_hours' => 2,    'eligible' => ['nawar@skyd.om', 'amar@skyd.om']],
-
-            // Subtask TSRs — labels under a parent main TSR. Method inherits
-            // from the parent at apply time, so it's null here.
-            ['name' => 'MEP — Floor 2',  'method' => null, 'kind' => 'subtask', 'parent' => 'MEP / Arch 2-3', 'expect_hours' => 0, 'actual_hours' => null, 'eligible' => $engineers],
-            ['name' => 'MEP — Floor 3',  'method' => null, 'kind' => 'subtask', 'parent' => 'MEP / Arch 2-3', 'expect_hours' => 0, 'actual_hours' => null, 'eligible' => $engineers],
-            ['name' => 'Arch — Floor 2', 'method' => null, 'kind' => 'subtask', 'parent' => 'MEP / Arch 2-3', 'expect_hours' => 0, 'actual_hours' => null, 'eligible' => $engineers],
-            ['name' => 'Arch — Floor 3', 'method' => null, 'kind' => 'subtask', 'parent' => 'MEP / Arch 2-3', 'expect_hours' => 0, 'actual_hours' => null, 'eligible' => $engineers],
-        ];
-
-        $users = User::all()->keyBy('email');
-
-        // Iterate in catalog order so main TSRs exist before subtasks try to
-        // resolve their parent_tsr_id link.
-        foreach ($catalog as $row) {
-            $eligibleEmails = $row['eligible'];
-            $parentName     = $row['parent'] ?? null;
-            unset($row['eligible'], $row['parent']);
-
-            $row['parent_tsr_id'] = $parentName
-                ? Tsr::where('name', $parentName)->value('id')
-                : null;
-
-            $tsr = Tsr::updateOrCreate(
-                ['name' => $row['name']],
-                $row + ['case' => 'Normal', 'factor' => 1.00]
-            );
-
-            $eligibleIds = collect($eligibleEmails)
-                ->map(fn ($email) => $users->get($email)?->id)
-                ->filter()
-                ->values()
-                ->all();
-
-            $tsr->eligibleUsers()->sync($eligibleIds);
+        foreach ($this->catalog() as $row) {
+            Tsr::create([
+                'name'         => $row[0],
+                'method'       => $row[1],
+                'expect_hours' => $row[2] ?? 0,
+                'actual_hours' => $row[3] ?? null,
+                'kind'         => 'main',
+                'case'         => 'Normal',
+                'factor'       => 1.00,
+            ]);
         }
+    }
+
+    /**
+     * [name, method, expect_hours, actual_hours].
+     * expect_hours = 0 and actual_hours = null where the sheet was blank.
+     */
+    private function catalog(): array
+    {
+        return [
+            ['Archiving - M',                          'Resp',          4,   4],
+            ['Ops Management - M',                     'Resp',          24,  24],
+            ['Arch & Civil Coordinator - M',           'Resp',          32,  32],
+            ['Arch & Civil Comunicator - M',           'Resp',          60,  60],
+            ['Int. Coordinator - M',                   'Resp',          16,  16],
+            ['Int. Comunicator - M',                   'Resp',          24,  24],
+            ['Interior Freelancer Leading - M',        'Resp',          24,  24],
+            ['Structure Freelancer Leading - M',       'Resp',          24,  24],
+            ['Office Printed paper - M',               'Resp',          8,   8],
+            ['Contractor / Supplier meeting - M',      'Resp',          4,   4],
+            ['Leaves and Evaluation - M',              'Resp',          23,  23],
+            ['Business Development - Q',               'Resp',          24,  24],
+
+            ['Client Contract Prepartion',             'waterfall',     8,   1],
+            ['Client Meeting',                         'waterfall',     2,   2],
+            ['Visit, Arch Meeting follow up',          'waterfall',     1,   1],
+            ['Moodboard, Int, Meeting follow up',      'waterfall',     1,   1],
+
+            ['Architecture concept',                   'agile',         120, 4],
+            ['Architecture Finalizing',                'agile',         120, 4],
+            ['Facade / F / N.V',                       'agile',         120, 20],
+            ['Addintional Side',                       'agile',         120, 4],
+
+            ['ARCH ARCHIVING',                         null,            0,   null],
+
+            ['BIM',                                    'waterfall',     40,  24],
+            ['BIM CHECK',                              'waterfall',     16,  2],
+            ['STRC. Design Coo.',                      'agile',         80,  8],
+            ['Stuct. CHECK',                           'agile',         16,  4],
+            ['Munisiplity Submission',                 'agile',         16,  4],
+            ['Electric Coo.',                          'waterfall',     8,   6],
+            ['Basic MEP',                              'waterfall',     56,  2],
+            ['MEP (Arch 2-3)',                         'waterfall',     40,  24],
+            ['ARCH submission',                        'waterfall',     40,  8],
+            ['ARCH Printing',                          'waterfall',     8,   2],
+            ['Arch Vid',                               'waterfall',     24,  4],
+            ['Plans + MEP (Int.)',                     'waterfall',     120, 28],
+
+            ['Hall',                                   'agile',         120, 16],
+            ['Majlis',                                 'agile',         120, 16],
+            ['Master',                                 'agile',         120, 16],
+            ['Dressing',                               'agile',         120, 8],
+            ['Wash',                                   'agile',         120, 4],
+            ['Master Bathroom',                        'agile',         120, 12],
+            ['SH.D (6)',                               'waterfall',     120, 40],
+            ['Room',                                   'agile',         120, 16],
+            ['Dining',                                 'agile',         120, 16],
+            ['Kitchen',                                'agile',         120, 16],
+            ['Bathroom',                               'agile',         120, 8],
+            ['Loundry',                                'agile',         120, 8],
+            ['Lobby',                                  'agile',         120, 8],
+
+            ['MEP - M.Bath Modificatin',               'waterfall',     40,  1],
+            ['Combine Photo',                          'waterfall',     8,   1],
+            ['SH.D (6) — Additional',                  'waterfall',     64,  32],
+            ['Add SH.D (1)',                           'waterfall',     64,  16],
+            ['Int. Printing',                          'waterfall',     8,   2],
+            ['Vid - Interior',                         'waterfall',     24,  4],
+
+            ['Landscape',                              'agile',         120, 40],
+            ['Land SH.D',                              'waterfall',     160, 24],
+            ['Commercial Design',                      'agile',         56,  40],
+            ['Commercial SH.D (Including W,S&P)',      'waterfall',     40,  32],
+
+            ['Unique Task',                            'ops',           40,  1],
+            ['Prob. Sloving',                          'Complain',      8,   2],
+
+            ['2nd Payment Follwup',                    null,            0,   null],
+            ['3ird Payment Follwup',                   null,            0,   null],
+            ['Last Payment Follwup',                   null,            0,   null],
+            ['Retargeting (Package Upgrade)',          null,            0,   null],
+
+            // Method "leave" so FactorCalculator::kpiPoint zeroes it out and
+            // the row shows up on the sheet without scoring KPI.
+            ['Leave',                                  'leave',         8,   8],
+
+            ['Workshop - Q',                           'Resp',          176, 12],
+            ['Knowledge Sharing',                      'Resp',          176, 8],
+            ['Training - Q',                           'Resp',          176, 24],
+            ['Meeting Room Screen - Q',                'Resp',          176, 16],
+            ['Competitor Feasibility Study - Q',       'Resp',          176, 8],
+            ['Development Meeting - Q',                'Resp',          176, 4],
+            ['Programming & System Update - Q',        'Resp',          176, 8],
+
+            ['Won Contract - 100',                     'Finance',       0,   null],
+            ['Won Contract - 66',                      'Finance',       0,   null],
+            ['Won Contract - 33',                      'Finance',       0,   null],
+            ['Accepted Tender Suggestion',             'Finance',       0,   null],
+            ['Won Tender',                             'Finance',       0,   null],
+            ['Upgrade Contract',                       'Finance',       0,   null],
+        ];
     }
 }

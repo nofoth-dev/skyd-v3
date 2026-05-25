@@ -334,7 +334,7 @@
                             body: JSON.stringify({ employee_status: row.employee_status }),
                         });
                         if (!res.ok) throw new Error('save failed');
-                    } catch (e) { alert(e.message); }
+                    } catch (e) { toast(e.message, "error"); }
                 },
 
                 // Admin/PM inline-edit for the lifecycle status column
@@ -352,7 +352,7 @@
                             const body = await res.json().catch(() => ({}));
                             throw new Error(body.message || `save failed (HTTP ${res.status})`);
                         }
-                    } catch (e) { alert(e.message); }
+                    } catch (e) { toast(e.message, "error"); }
                 },
 
                 // Two-stage delete — same UX as projects page so a stray
@@ -377,11 +377,11 @@
                         } else {
                             row._deleting = false;
                             const body = await res.json().catch(() => ({}));
-                            alert(body.message || `Delete failed (HTTP ${res.status}).`);
+                            toast(body.message || `Delete failed (HTTP ${res.status}).`, "error");
                         }
                     } catch (e) {
                         row._deleting = false;
-                        alert(`Delete failed: ${e.message}`);
+                        toast(`Delete failed: ${e.message}`, "error");
                     }
                 },
             };

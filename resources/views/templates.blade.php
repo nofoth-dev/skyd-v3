@@ -664,7 +664,7 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { alert(e.message); }
+                } catch (e) { toast(e.message, "error"); }
             },
 
             async removeTemplate() {
@@ -698,7 +698,7 @@
                     });
                     this.addingTask = false;
                     this.newTask = { tsr_id: '', name: '' };
-                } catch (e) { alert(e.message); }
+                } catch (e) { toast(e.message, "error"); }
             },
 
             async saveTask(task, field) {
@@ -711,7 +711,7 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { alert(e.message); } finally { task._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { task._saving = false; }
             },
 
             async removeTask(task) {
@@ -772,7 +772,7 @@
                     const row = this.selected.tasks.find(t => t.id === this.prereqTask.id);
                     if (row) row.prerequisites = (fresh.prerequisites ?? []).map(p => ({ id: p.id, name: p.name }));
                     this.closePrereqs();
-                } catch (e) { alert('Save failed: ' + e.message); }
+                } catch (e) { toast('Save failed: ' + e.message, "error"); }
                 finally { this.prereqBusy = false; }
             },
         };

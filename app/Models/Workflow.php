@@ -130,4 +130,160 @@ class Workflow extends Model
             ]);
         }
     }
+
+    /**
+     * Pull template structure (new tasks + new order) into this workflow.
+     * Templates are normally a one-shot clone at applyToProject() time, but
+     * when an admin edits the template later (adds "Last Payment Followup"
+     * to Diamond, reorders the rows), the existing workflows don't see it
+     * until this method runs.
+     *
+     * Non-destructive:
+     *   - ADDS tasks present in the template but not in this workflow
+     *     (matched by tsr_id so a renamed workflow task isn't duplicated).
+     *   - REORDERS matching tasks so their `order` reflects the template's
+     *     current sequence. The scheduler picks up the change on its next
+     *     recompute.
+     *   - LEAVES extra workflow tasks (custom ones with no template match,
+     *     or rows with null tsr_id) appended after the template block in
+     *     their original relative order. Never deletes, never renames.
+     *
+     * Returns: ['added' => [...], 'reordered' => N, 'kept_custom' => N].
+     */
+    public function syncFromTemplate(): array
+    {
+        $report = ['added' => [], 'reordered' => 0, 'kept_custom' => 0];
+
+        if (! $this->template_id) {
+            return $report;
+        }
+        $template = $this->template()->with(['tasks' => fn ($q) => $q->orderBy('order')])->first();
+        if (! $template) {
+            return $report;
+        }
+
+        $existingByTsr = $this->tasks()
+            ->whereNotNull('tsr_id')
+            ->get()
+            ->keyBy('tsr_id');
+
+        $position = 0;
+        foreach ($template->tasks as $tt) {
+            if (! $tt->tsr_id) {
+                continue; // ambiguous — skip rather than risk a dupe match
+            }
+
+            $existing = $existingByTsr->get($tt->tsr_id);
+            if ($existing) {
+                // Already in the workflow — just realign the order.
+                if ((int) $existing->order !== $position) {
+                    $existing->update(['order' => $position]);
+                    $report['reordered']++;
+                }
+            } else {
+                // Missing — clone it in at the same template position.
+                $created = WorkflowTask::create([
+                    'workflow_id' => $this->id,
+                    'tsr_id'      => $tt->tsr_id,
+                    'name'        => $tt->name,
+                    'description' => $tt->description,
+                    'order'       => $position,
+                    'case'        => 'Normal',
+                    'status'      => 'open',
+                ]);
+                $report['added'][] = $created;
+            }
+            $position++;
+        }
+
+        // Anything in the workflow without a matching template task — null
+        // tsr_id rows, or TSRs the template no longer references — gets
+        // pushed to the end so the template block stays contiguous. We
+        // never delete; the engineer might be relying on that custom task.
+        $extras = $this->tasks()
+            ->where(function ($q) use ($template) {
+                $templateTsrIds = $template->tasks->pluck('tsr_id')->filter()->all();
+                $q->whereNull('tsr_id');
+                if (! empty($templateTsrIds)) {
+                    $q->orWhereNotIn('tsr_id', $templateTsrIds);
+                }
+            })
+            ->orderBy('order')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($extras as $extra) {
+            if ((int) $extra->order !== $position) {
+                $extra->update(['order' => $position]);
+            }
+            $position++;
+            $report['kept_custom']++;
+        }
+
+        // Sync the DAG edges (the "Needs" column on /templates). Without
+        // this, reordering tasks works but engineer rows stay all-open or
+        // all-locked the way the original apply left them — the cascade
+        // ("when A is done, B opens") never re-wires. We rebuild from the
+        // template every time: it's the source of truth for structure.
+        $report['edges_synced'] = $this->syncPrerequisitesFromTemplate($template);
+
+        return $report;
+    }
+
+    /**
+     * Rebuild every workflow task's prerequisites pivot to match the
+     * template's current DAG. Tasks are matched by tsr_id (template task
+     * tsr_id → workflow task tsr_id) so renames don't break the mapping.
+     *
+     * Returns the count of edges actually changed so callers can report
+     * "rewired N prerequisites" without us having to track each diff.
+     */
+    private function syncPrerequisitesFromTemplate(WorkflowTemplate $template): int
+    {
+        // tsr_id → workflow_task.id (need this map to translate template
+        // prereqs into runtime prereqs).
+        $workflowByTsr = $this->tasks()
+            ->whereNotNull('tsr_id')
+            ->get()
+            ->keyBy('tsr_id');
+
+        // template_task.id → workflow_task.id, via shared tsr_id.
+        $templateToWorkflow = [];
+        foreach ($template->tasks as $tt) {
+            if ($tt->tsr_id && $workflowByTsr->has($tt->tsr_id)) {
+                $templateToWorkflow[$tt->id] = $workflowByTsr[$tt->tsr_id]->id;
+            }
+        }
+
+        $changed = 0;
+        foreach ($template->tasks as $tt) {
+            $workflowTaskId = $templateToWorkflow[$tt->id] ?? null;
+            if (! $workflowTaskId) {
+                continue; // template task with no matching workflow task — skip
+            }
+
+            $newPrereqIds = $tt->prerequisites()
+                ->pluck('workflow_template_tasks.id')
+                ->map(fn ($id) => $templateToWorkflow[$id] ?? null)
+                ->filter()
+                ->values()
+                ->all();
+
+            $task = $workflowByTsr->where('id', $workflowTaskId)->first()
+                ?? WorkflowTask::find($workflowTaskId);
+            if (! $task) {
+                continue;
+            }
+
+            $currentPrereqIds = $task->prerequisites()->pluck('workflow_tasks.id')->sort()->values()->all();
+            sort($newPrereqIds);
+
+            if ($currentPrereqIds !== $newPrereqIds) {
+                $task->prerequisites()->sync($newPrereqIds);
+                $changed++;
+            }
+        }
+
+        return $changed;
+    }
 }

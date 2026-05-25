@@ -15,7 +15,7 @@ use Illuminate\Validation\Rule;
  * Permissions mirror WorkflowTaskController:
  *   - admin / pm  → full CRUD, can assign anyone
  *   - assignee    → may only PATCH `employee_status` on their own row
- *   - everyone else (BD / finance / others) → read-only via list/show
+ *   - everyone else (BD / accountant / others) → read-only via list/show
  */
 class AdHocTaskController extends Controller
 {

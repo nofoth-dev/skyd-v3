@@ -179,7 +179,7 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { alert(e.message); } finally { row._saving = false; }
+                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async remove(row) {
                 if (!confirm(`Delete ${row.name}?`)) return;
