@@ -13,13 +13,13 @@ uses(RefreshDatabase::class);
 
 /**
  * Verifies the cascade contract: when a factor input changes anywhere
- * (case, tsr, project priority/lod/area, client priority), the right
- * downstream values update — K for client-facing changes, Q chain for
- * everything else.
+ * (case, tsr, project priority/lod/area), the right downstream values
+ * update — K for client-facing changes, Q chain for everything else.
+ * Priority lives on the project now (no client-level priority cascade).
  */
 function fullScenario(array $overrides = []): array
 {
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $project = Project::create([
         'client_id' => $client->id,
         'name'      => 'P',
@@ -69,7 +69,7 @@ test('creating: K is auto-computed from TSR × case × priority', function () {
 });
 
 test('creating: K honors case factor on initial save', function () {
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
     $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
     $tsr = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
@@ -171,11 +171,13 @@ test('project area change does NOT touch K, but rebuilds the Q chain', function 
 });
 
 // ============================================================
-// CASE 5: client priority cascades through every project
+// CASE 5: project priority change recomputes that project's task K
 // ============================================================
-test('client priority change cascades to every project task K', function () {
+test('project priority change recomputes the project task K (per project, not per client)', function () {
     $s = fullScenario();
-    // Second project under the same client
+    // Second project under the SAME client, kept at standard priority — it
+    // must NOT move when the first project's priority changes (priority is
+    // project-scoped now, there's no client-wide cascade).
     $p2 = Project::create([
         'client_id' => $s['client']->id, 'name' => 'P2', 'status' => 'in_progress',
         'lod' => '300', 'area' => 400, 'priority' => 'standard',
@@ -187,17 +189,14 @@ test('client priority change cascades to every project task K', function () {
         'assigned_to' => $s['user']->id, 'assigned_date' => '2026-05-04',
     ]);
 
-    // Simulate ClientController::update — priority cascade
-    $s['client']->priority = 'priority';
-    $s['client']->save();
-    foreach ($s['client']->projects()->get() as $project) {
-        $project->update(['priority' => 'priority']);
-        $project->recomputeAfterFactorChange(['priority']);
-    }
+    // Mirror ProjectController::update — priority change on one project only.
+    $s['project']->update(['priority' => 'priority']);
+    $s['project']->recomputeAfterFactorChange(['priority']);
 
-    // Both tasks: 40 × 1.0 × 0.80 = 32
+    // Changed project: 40 × 1.0 × 0.80 = 32
     expect((float) $s['task']->fresh()->expected_hours)->toBe(32.0);
-    expect((float) $t2->fresh()->expected_hours)->toBe(32.0);
+    // Sibling project under the same client is untouched: stays at 40.
+    expect((float) $t2->fresh()->expected_hours)->toBe(40.0);
 });
 
 // ============================================================

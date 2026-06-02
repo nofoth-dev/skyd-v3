@@ -43,7 +43,7 @@ class FactorCalculator
         $project = $task->workflow?->project;
 
         return $this->caseFactor($task->case ?? 'Normal')
-             * $this->priorityFactor($project?->priority ?? $project?->client?->priority ?? 'standard');
+             * $this->priorityFactor($project?->priority ?? 'standard');
     }
 
     /**
@@ -154,7 +154,7 @@ class FactorCalculator
 
         return [
             'case'       => $this->caseFactor($task->case ?? 'Normal'),
-            'priority'   => $this->priorityFactor($project?->priority ?? $project?->client?->priority ?? 'standard'),
+            'priority'   => $this->priorityFactor($project?->priority ?? 'standard'),
             'lod'        => $this->lodFactor($project?->lod ?? config('factors.lod.baseline')),
             'area'       => $this->areaFactor($project?->area ?? config('factors.area.baseline')),
             'client'     => $client,

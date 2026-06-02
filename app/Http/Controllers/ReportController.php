@@ -399,7 +399,7 @@ class ReportController extends Controller
     {
         $clients = ClientModel::query()
             ->with(['projects:id,client_id,status'])
-            ->get(['id', 'name', 'priority']);
+            ->get(['id', 'name']);
 
         // Pre-aggregate workflow_tasks by client_id for speed. All count/sum
         // columns are prefixed with workflow_tasks.* because the join
@@ -422,7 +422,6 @@ class ReportController extends Controller
             return [
                 'id'              => (int) $c->id,
                 'name'            => $c->name,
-                'priority'        => $c->priority,
                 'projects'        => $projectCount,
                 'active_projects' => $activeProjects,
                 'tasks'           => $agg ? (int) $agg->tasks : 0,

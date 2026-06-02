@@ -271,7 +271,61 @@
                             </svg>
                         </div>
 
-                        {{-- Stat strip — three columns aligned tabular for at-a-glance comparison. --}}
+                        {{-- Contract-value band — the agreed total and how much
+                             is left to collect against it. Independent of the
+                             Billed/Received/Balance strip (which tracks invoicing
+                             progress); this one tracks contract progress. The
+                             "Remaining" figure is contract_value − received and
+                             updates live via recalc() the moment any instalment
+                             is marked received or an adjustment lands. --}}
+                        <template x-if="project.contract_value">
+                            <div class="rounded-xl border border-indigo-100 bg-gradient-to-r from-indigo-50/70 to-violet-50/40 px-3.5 py-2.5">
+                                <div class="flex items-center justify-between gap-3 flex-wrap">
+                                    <div class="flex items-center gap-2 text-xs min-w-0">
+                                        <svg class="h-3.5 w-3.5 text-indigo-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                                        <span class="text-[10px] uppercase tracking-widest text-indigo-700">Contract</span>
+                                        <span class="font-semibold tabular-nums text-indigo-900">
+                                            <span x-text="fmt(project.contract_value)"></span>
+                                            <span class="text-[10px] text-indigo-600 ml-0.5" x-text="project.currency || 'OMR'"></span>
+                                        </span>
+                                    </div>
+                                    <div class="text-[11px] tabular-nums flex items-center gap-3 flex-wrap">
+                                        <span>
+                                            <span class="text-indigo-600/70">Received</span>
+                                            <span class="font-semibold ml-1 text-emerald-700"><span x-text="fmt(project.received)"></span></span>
+                                        </span>
+                                        <span class="text-indigo-200">·</span>
+                                        <span>
+                                            <span class="text-indigo-600/70">Remaining</span>
+                                            <span class="font-semibold ml-1"
+                                                  :class="(project.contract_value - project.received) > 0.005 ? 'text-indigo-900' : 'text-emerald-700'">
+                                                <span x-text="fmt(Math.max(0, project.contract_value - project.received))"></span>
+                                            </span>
+                                        </span>
+                                        {{-- Over-collected warning — received > contract. Rare
+                                             but possible (over-payment, currency drift, double
+                                             receipt). Surfaces so the accountant doesn't miss it. --}}
+                                        <template x-if="(project.received - project.contract_value) > 0.005">
+                                            <span class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-rose-100 text-rose-700"
+                                                  :title="'Received exceeds contract by ' + fmt(project.received - project.contract_value) + ' ' + (project.currency || 'OMR')">
+                                                over +<span class="tabular-nums" x-text="fmt(project.received - project.contract_value)"></span>
+                                            </span>
+                                        </template>
+                                    </div>
+                                </div>
+                                <div class="mt-2 h-1.5 bg-indigo-100/70 rounded-full overflow-hidden">
+                                    <div class="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-500"
+                                         :style="`width: ${Math.min(100, Math.round((project.received / Math.max(project.contract_value, 1)) * 100))}%`"></div>
+                                </div>
+                                <div class="text-[10px] text-indigo-600/80 tabular-nums mt-1 text-right">
+                                    <span x-text="Math.min(100, Math.round((project.received / Math.max(project.contract_value, 1)) * 100))"></span>% collected against contract
+                                </div>
+                            </div>
+                        </template>
+
+                        {{-- Stat strip — three columns aligned tabular for at-a-glance comparison.
+                             Tracks invoicing progress (Billed = Σ instalment amounts) which is
+                             separate from contract progress above (Contract = signed total). --}}
                         <div class="grid grid-cols-3 gap-3 text-xs">
                             <div class="bg-slate-50 rounded-lg px-3 py-2">
                                 <div class="text-[10px] uppercase tracking-widest text-slate-500">Billed</div>

@@ -79,6 +79,11 @@
             'route' => 'employees.page',
             'icon'  => 'M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-3a4 4 0 110-8 4 4 0 010 8zm7-2a3 3 0 11-6 0 3 3 0 016 0z',
         ];
+        $nav[] = [
+            'label' => 'Holidays',
+            'route' => 'holidays.page',
+            'icon'  => 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z',
+        ];
     }
 
     $mobileNav = array_slice($nav, 0, 5);

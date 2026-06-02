@@ -3,7 +3,9 @@
 use App\Http\Controllers\AdHocTaskController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\EmployeeLeaveController;
 use App\Http\Controllers\ExpenseController;
+use App\Http\Controllers\HolidayController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TsrController;
@@ -47,6 +49,20 @@ Route::middleware('auth')->group(function () {
     Route::view('/payments-page/aging', 'payments-aging')->name('payments.aging');
     Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
+
+    // Holidays — admin-only firm-wide off-day catalog. Mutations recompute
+    // every active engineer queue so existing tasks pick up the new mask
+    // immediately (no stale P/Q until the next save event).
+    Route::get('/holidays-page',         [HolidayController::class, 'page'])->name('holidays.page');
+    Route::get('/holidays',              [HolidayController::class, 'index'])->name('holidays.index');
+    Route::post('/holidays',             [HolidayController::class, 'store'])->name('holidays.store');
+    Route::delete('/holidays/{holiday}', [HolidayController::class, 'destroy'])->name('holidays.destroy');
+
+    // Per-employee leaves — admin + PM. Stored separately from holidays so the
+    // scheduler can layer them onto a single engineer's calendar without
+    // affecting anyone else's chain.
+    Route::post('/employee-leaves',         [EmployeeLeaveController::class, 'store'])->name('employee-leaves.store');
+    Route::delete('/employee-leaves/{leave}', [EmployeeLeaveController::class, 'destroy'])->name('employee-leaves.destroy');
 
     // Admin: employee management
     Route::get('/users',                       [UserController::class, 'index'])->name('users.index');

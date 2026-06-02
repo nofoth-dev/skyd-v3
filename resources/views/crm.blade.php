@@ -49,11 +49,11 @@
                 'client_name'       => $c->name,
                 'client_email'      => $c->email,
                 'client_phone'      => $c->phone,
-                'client_address'    => $c->address,
-                'client_priority'   => $c->priority,
                 'project_id'        => null,
                 'project_name'      => null,
                 'project_status'    => null,
+                'project_priority'  => null,
+                'project_address'   => null,
                 'lod'               => null,
                 'area'              => null,
                 'sign_date'         => null,
@@ -79,11 +79,11 @@
                 'client_name'       => $c->name,
                 'client_email'      => $c->email,
                 'client_phone'      => $c->phone,
-                'client_address'    => $c->address,
-                'client_priority'   => $c->priority,
                 'project_id'        => $p->id,
                 'project_name'      => $p->name,
                 'project_status'    => $p->status,
+                'project_priority'  => $p->priority,
+                'project_address'   => $p->address,
                 'lod'               => $p->lod,
                 'area'              => $p->area,
                 'sign_date'         => optional($p->sign_date)->format('Y-m-d'),
@@ -139,7 +139,7 @@
                 <h3 class="text-sm font-semibold tracking-tight text-slate-800">New client</h3>
                 <p class="text-xs text-slate-500 mt-0.5">Required fields are marked with <span class="text-rose-500">*</span>.</p>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <label class="block">
                     <span class="block text-xs font-medium text-slate-600 mb-1">Name <span class="text-rose-500">*</span></span>
                     <input x-model="clientDraft.name" placeholder="e.g. Acme Holdings"
@@ -155,21 +155,8 @@
                     <input x-model="clientDraft.phone" placeholder="+20 100 …"
                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
                 </label>
-                <label class="block">
-                    <span class="block text-xs font-medium text-slate-600 mb-1">Address</span>
-                    <input x-model="clientDraft.address" placeholder="City / region"
-                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
-                </label>
-                <label class="block">
-                    <span class="block text-xs font-medium text-slate-600 mb-1">Priority</span>
-                    <select x-model="clientDraft.priority"
-                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-400 focus:outline-none transition">
-                        <option value="standard">standard</option>
-                        <option value="priority">priority</option>
-                        <option value="critical">critical</option>
-                    </select>
-                </label>
             </div>
+            <p class="mt-2 text-[11px] text-slate-400">Priority &amp; site address are set per project, not on the client.</p>
             <div class="mt-4 flex items-center gap-2 justify-end">
                 <button @click="addingClient = false" class="text-sm text-slate-500 hover:text-slate-700 px-4 py-2">Cancel</button>
                 <button @click="createClient()" :disabled="!clientDraft.name"
@@ -218,6 +205,20 @@
                     <span class="block text-xs font-medium text-slate-600 mb-1" title="Built-up area in m². Use -1 for advisory projects (set via DB).">Area (m²)</span>
                     <input type="number" min="1" x-model.number="projectDraft.area"
                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 text-right tabular-nums focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1" title="R4 — compresses client-promised hours: standard 100% · priority 80% · critical 65%.">Priority</span>
+                    <select x-model="projectDraft.priority"
+                            class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                        <option value="standard">standard</option>
+                        <option value="priority">priority</option>
+                        <option value="critical">critical</option>
+                    </select>
+                </label>
+                <label class="block md:col-span-2">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Site address</span>
+                    <input x-model="projectDraft.address" placeholder="e.g. Al Khuwair, Muscat"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
                 </label>
                 <label class="block">
                     <span class="block text-xs font-medium text-slate-600 mb-1">Sign date</span>
@@ -282,12 +283,13 @@
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Client</th>
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Email</th>
                             <th class="px-2 py-2 text-left bg-indigo-50/50">Phone</th>
-                            <th class="px-2 py-2 text-left bg-indigo-50/50" title="Client priority — same field as the Clients page Priority column.">Priority</th>
                             {{-- Project block --}}
                             <th class="px-2 py-2 text-left bg-sky-50/50">Project</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50" title="Project priority — R4 factor: standard 100% · priority 80% · critical 65%.">Priority</th>
                             <th class="px-2 py-2 text-left bg-sky-50/50">Status</th>
                             <th class="px-2 py-2 text-left bg-sky-50/50">LOD</th>
                             <th class="px-2 py-2 text-right bg-sky-50/50">Area</th>
+                            <th class="px-2 py-2 text-left bg-sky-50/50">Address</th>
                             <th class="px-2 py-2 text-left bg-sky-50/50">Signed</th>
                             <th class="px-2 py-2 text-left bg-sky-50/50">Start</th>
                             {{-- Workflow block --}}
@@ -328,19 +330,6 @@
                                     <span class="px-1 py-0.5 -mx-1" x-text="row.client_phone"></span>
                                     @endif
                                 </td>
-                                <td class="px-2 py-1.5 bg-indigo-50/20">
-                                    @if($canManageClients)
-                                    <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                            x-model="row.client_priority" @change="saveClient(row, 'priority', row.client_priority)">
-                                        <option>standard</option>
-                                        <option>priority</option>
-                                        <option>critical</option>
-                                    </select>
-                                    @else
-                                    <span class="px-1 py-0.5 -mx-1 capitalize" x-text="row.client_priority"></span>
-                                    @endif
-                                </td>
-
                                 {{-- Project cells (editable if project_id and user is admin/PM; otherwise placeholder/text) --}}
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
@@ -353,7 +342,7 @@
                                     </td>
                                 </template>
                                 <template x-if="!row.project_id">
-                                    <td class="px-2 py-1.5 bg-sky-50/20" colspan="6">
+                                    <td class="px-2 py-1.5 bg-sky-50/20" colspan="8">
                                         @if($canManageProjects)
                                         <button @click="prefillNewProject(row.client_id)"
                                                 class="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 hover:bg-amber-100">
@@ -365,6 +354,20 @@
                                     </td>
                                 </template>
 
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
+                                        <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded capitalize focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                x-model="row.project_priority" @change="saveProject(row, 'priority', row.project_priority)">
+                                            <option value="standard">standard</option>
+                                            <option value="priority">priority</option>
+                                            <option value="critical">critical</option>
+                                        </select>
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1 capitalize" x-text="row.project_priority"></span>
+                                        @endif
+                                    </td>
+                                </template>
                                 <template x-if="row.project_id">
                                     <td class="px-2 py-1.5 bg-sky-50/20">
                                         @if($canManageProjects)
@@ -403,6 +406,16 @@
                                             <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.area"></span>
                                             @endif
                                         </template>
+                                    </td>
+                                </template>
+                                <template x-if="row.project_id">
+                                    <td class="px-2 py-1.5 bg-sky-50/20">
+                                        @if($canManageProjects)
+                                        <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-28 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model="row.project_address" @change="saveProject(row, 'address', row.project_address)" placeholder="—">
+                                        @else
+                                        <span class="px-1 py-0.5 -mx-1" x-text="row.project_address || '—'"></span>
+                                        @endif
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
@@ -472,7 +485,7 @@
                             </tr>
                         </template>
                         <tr x-show="filteredRows.length === 0">
-                            <td colspan="15" class="py-12 text-center text-slate-400">No matching rows.</td>
+                            <td colspan="16" class="py-12 text-center text-slate-400">No matching rows.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -499,10 +512,10 @@
             addingClient: false,
             addingProject: false,
             error: '',
-            clientDraft: { name: '', email: '', phone: '', address: '', priority: 'standard' },
+            clientDraft: { name: '', email: '', phone: '' },
             // template_id is required at create time — initialized to null
             // so the Save button stays disabled until the user picks one.
-            projectDraft: { client_id: '', name: '', status: 'in_progress', lod: '400', area: 400, sign_date: '', start_date: '', template_id: null },
+            projectDraft: { client_id: '', name: '', status: 'in_progress', priority: 'standard', address: '', lod: '400', area: 400, sign_date: '', start_date: '', template_id: null },
 
             get filteredRows() {
                 if (!this.filter.trim()) return this.rows;
@@ -510,7 +523,8 @@
                 return this.rows.filter(r =>
                     (r.client_name ?? '').toLowerCase().includes(q) ||
                     (r.project_name ?? '').toLowerCase().includes(q) ||
-                    (r.client_priority ?? '').toLowerCase().includes(q) ||
+                    (r.project_priority ?? '').toLowerCase().includes(q) ||
+                    (r.project_address ?? '').toLowerCase().includes(q) ||
                     (r.project_status ?? '').toLowerCase().includes(q)
                 );
             },

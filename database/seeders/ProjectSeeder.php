@@ -38,6 +38,7 @@ class ProjectSeeder extends Seeder
                 'lod'        => '300',
                 'area'       => 400,
                 'priority'   => 'standard',
+                'address'    => 'Al Khuwair, Muscat',
                 'status'     => 'in_progress',
             ],
             [
@@ -48,6 +49,7 @@ class ProjectSeeder extends Seeder
                 'lod'        => '300',
                 'area'       => 600,
                 'priority'   => 'priority',
+                'address'    => 'Qurum, Muscat',
                 'status'     => 'in_progress',
             ],
             [
@@ -58,6 +60,7 @@ class ProjectSeeder extends Seeder
                 'lod'        => '400',
                 'area'       => 800,
                 'priority'   => 'critical',
+                'address'    => 'Seeb, Muscat',
                 'status'     => 'in_progress',
             ],
             // area = -1 → "area doesn't apply" sentinel. FactorCalculator::kpiPoint
@@ -71,6 +74,7 @@ class ProjectSeeder extends Seeder
                 'lod'        => '300',
                 'area'       => -1,
                 'priority'   => 'standard',
+                'address'    => 'Ruwi, Muscat',
                 'status'     => 'in_progress',
             ],
         ];
@@ -87,6 +91,7 @@ class ProjectSeeder extends Seeder
                     'lod'        => $p['lod'],
                     'area'       => $p['area'],
                     'priority'   => $p['priority'],
+                    'address'    => $p['address'],
                     'status'     => $p['status'],
                 ]
             );

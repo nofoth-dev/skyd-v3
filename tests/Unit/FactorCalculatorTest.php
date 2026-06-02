@@ -17,7 +17,7 @@ uses(RefreshDatabase::class);
  */
 function makeTask(array $project = [], array $task = [], array $client = []): WorkflowTask
 {
-    $client  = ClientModel::create(['name' => 'C', 'priority' => 'standard', ...$client]);
+    $client  = ClientModel::create(['name' => 'C', ...$client]);
     $project = Project::create([
         'client_id' => $client->id,
         'name'      => 'P',
@@ -145,12 +145,11 @@ test('clientFactor = case × priority — edit × critical', function () {
     expect($this->factor->clientFactor($task))->toEqualWithDelta(0.1755, 0.0001);
 });
 
-test('clientFactor falls back to client priority when project priority is null', function () {
-    // projects.priority is NOT NULL in the DB, so this fallback only fires
-    // for in-memory model state (e.g., before save, or relations loaded
-    // with sparse columns). Build the chain unsaved to verify the
-    // FactorCalculator branch.
-    $client  = ClientModel::create(['name' => 'C', 'priority' => 'priority']);
+test('clientFactor defaults to standard priority when project priority is null', function () {
+    // Priority lives on the project now (the client→project fallback was
+    // removed when priority moved off the client). A null project priority
+    // therefore defaults to 'standard' (1.0), not to any client value.
+    $client  = ClientModel::create(['name' => 'C']);
     $project = (new Project([
         'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
         'lod'       => '300', 'area' => 400, 'priority' => null,
@@ -161,8 +160,8 @@ test('clientFactor falls back to client priority when project priority is null',
     $task = WorkflowTask::make(['name' => 'T', 'case' => 'Normal'])
         ->setRelation('workflow', $workflow);
 
-    // case Normal (1.0) × client priority (0.80) = 0.80
-    expect($this->factor->clientFactor($task))->toEqualWithDelta(0.80, 0.0001);
+    // case Normal (1.0) × default priority (1.0) = 1.0
+    expect($this->factor->clientFactor($task))->toEqualWithDelta(1.00, 0.0001);
 });
 
 test('complexityMultiplier = LOD × area — 300/400 baseline = 1.0', function () {

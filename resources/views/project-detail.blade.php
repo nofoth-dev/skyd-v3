@@ -126,7 +126,9 @@
     <div class="mb-4 flex items-center gap-3 text-xs"
          x-data="{
              priority: @js($project->priority ?? 'standard'),
+             address: @js($project->address ?? ''),
              saving: false,
+             savingAddress: false,
              csrf() { return document.querySelector('meta[name=csrf-token]').content; },
              async save() {
                  this.saving = true;
@@ -140,6 +142,18 @@
                      // Priority changes recompute client hours; LOD/area only shift the actual Q chain. Either way the server has new numbers — reload to pick them up.
                      location.reload();
                  } catch (e) { toast(e.message, 'error'); this.saving = false; }
+             },
+             async saveAddress() {
+                 this.savingAddress = true;
+                 try {
+                     const res = await fetch('/projects/{{ $project->id }}', {
+                         method: 'PATCH',
+                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                         body: JSON.stringify({ address: this.address }),
+                     });
+                     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                     // Address is metadata only — no schedule recompute, so no reload needed.
+                 } catch (e) { toast(e.message, 'error'); } finally { this.savingAddress = false; }
              }
          }">
         <a href="{{ route('projects.page') }}" class="text-slate-500 hover:text-slate-700">← All projects</a>
@@ -191,6 +205,20 @@
                           'bg-rose-100  text-rose-700  ring-rose-200':   priority === 'critical',
                       }"
                       x-text="priority"></span>
+            @endif
+        </label>
+
+        {{-- Project site address — metadata, moved here from the client. --}}
+        <span class="text-slate-300">/</span>
+        <label class="inline-flex items-center gap-1.5 text-slate-500">
+            <svg class="h-3 w-3 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+            @if($canManageWorkflowStatus)
+                <input x-model="address" @change="saveAddress()" :disabled="savingAddress"
+                       placeholder="Site address"
+                       class="text-[11px] font-medium px-2 py-0.5 rounded-full ring-1 ring-slate-200 bg-slate-50 text-slate-700 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition disabled:opacity-50 w-44">
+            @else
+                <span class="text-[11px] font-medium px-2 py-0.5 rounded-full ring-1 ring-slate-200 bg-slate-50 text-slate-700"
+                      x-text="address || '—'"></span>
             @endif
         </label>
     </div>

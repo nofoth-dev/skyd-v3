@@ -7,8 +7,6 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\Rule;
 
 class ClientController extends Controller
 {
@@ -49,8 +47,6 @@ class ClientController extends Controller
             'name'     => ['required', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
             'phone'    => ['nullable', 'string', 'max:50'],
-            'address'  => ['nullable', 'string', 'max:255'],
-            'priority' => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
         ]);
 
         return response()->json(client::create($data), 201);
@@ -70,30 +66,12 @@ class ClientController extends Controller
             'name'     => ['sometimes', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
             'phone'    => ['nullable', 'string', 'max:50'],
-            'address'  => ['nullable', 'string', 'max:255'],
-            'priority' => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
         ]);
 
-        // When the client's priority shifts (e.g. standard → critical), cascade
-        // it to every project under this client and rebuild their task hours +
-        // schedules. Without this, FactorCalculator would still read the stale
-        // project-level priority and column P/Q wouldn't move.
-        $priorityChanged = array_key_exists('priority', $data)
-            && $data['priority'] !== $client->priority;
-
-        DB::transaction(function () use ($client, $data, $priorityChanged) {
-            $client->update($data);
-
-            if (! $priorityChanged) {
-                return;
-            }
-
-            $client->load('projects.workflow.tasks.tsr');
-            foreach ($client->projects as $project) {
-                $project->update(['priority' => $data['priority']]);
-                $project->recomputeAfterFactorChange(['priority']);
-            }
-        });
+        // Priority now lives on the project (one client can run projects at
+        // different urgencies), so there's no client-level priority cascade
+        // here anymore — managers set priority per project on /projects-page.
+        $client->update($data);
 
         return response()->json($client->fresh());
     }

@@ -10,9 +10,9 @@ class ClientSeeder extends Seeder
     public function run(): void
     {
         $clients = [
-            ['name' => 'Acme Holdings',     'email' => 'ops@acme.com',     'phone' => '+20 100 111 2222', 'address' => 'Cairo',       'priority' => 'standard'],
-            ['name' => 'Nile Developers',   'email' => 'pm@nile.dev',      'phone' => '+20 100 333 4444', 'address' => 'Alexandria',  'priority' => 'priority'],
-            ['name' => 'Sahara Estates',    'email' => 'contact@sahara.co','phone' => '+20 100 555 6666', 'address' => 'Giza',        'priority' => 'critical'],
+            ['name' => 'Acme Holdings',     'email' => 'ops@acme.com',     'phone' => '+968 1111 2222'],
+            ['name' => 'Nile Developers',   'email' => 'pm@nile.dev',      'phone' => '+968 3333 4444'],
+            ['name' => 'Sahara Estates',    'email' => 'contact@sahara.co','phone' => '+968 5555 6666'],
         ];
 
         foreach ($clients as $c) {

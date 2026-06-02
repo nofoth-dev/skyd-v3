@@ -20,6 +20,7 @@ class Project extends Model
         'start_date',
         'lod',
         'area',
+        'address',
         'priority',
         'contract_value',   // accounting Phase 1
         'currency',         // accounting Phase 1 (defaults OMR)

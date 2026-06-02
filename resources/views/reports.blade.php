@@ -30,41 +30,88 @@
         'ytd' => 'YTD',
         'all' => 'All time',
     ];
+
+    // Small initials helper for avatar circles in the workload list.
+    $initials = function (?string $name): string {
+        if (! $name) return '?';
+        $parts = preg_split('/\s+/', trim($name));
+        $a = mb_substr($parts[0] ?? '', 0, 1);
+        $b = mb_substr($parts[1] ?? '', 0, 1);
+        return mb_strtoupper($a . $b);
+    };
+    // Rotating palette so each engineer card has a distinct color signature.
+    $avatarPalette = [
+        'from-indigo-400 to-violet-500',
+        'from-emerald-400 to-teal-500',
+        'from-rose-400 to-pink-500',
+        'from-amber-400 to-orange-500',
+        'from-sky-400 to-blue-500',
+        'from-fuchsia-400 to-purple-500',
+    ];
 @endphp
 
 <x-layout heading="Reports" subheading="Performance · delays · throughput · client portfolio">
 
+    {{-- ============ Page hero ============ --}}
+    <x-page-hero
+        eyebrow="Analytics · Live"
+        title='Performance <span class="text-gradient">insights</span>, in one place.'
+        subtitle="Throughput, delays, KPI and client portfolio across the firm — filtered to the window you pick."
+        tone="indigo">
+        <div class="rounded-2xl glass-strong px-4 py-3 text-right">
+            <div class="text-[10px] uppercase tracking-[0.22em] text-indigo-100/80">Showing</div>
+            <div class="text-sm font-semibold text-white mt-0.5">{{ $periodLabel }}</div>
+            <div class="text-[10px] text-slate-300/80 tabular-nums mt-0.5">{{ $range['from']->format('d M') }} → {{ $range['to']->format('d M Y') }}</div>
+        </div>
+    </x-page-hero>
+
     {{-- ============ Filter bar ============ --}}
-    <section class="mb-6">
-        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm px-4 sm:px-5 py-3 flex flex-wrap items-center gap-3">
-            <div class="flex items-center gap-1.5">
-                <svg class="h-4 w-4 text-indigo-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                <span class="text-[11px] uppercase tracking-widest text-slate-500">Period</span>
+    <section class="mt-5 mb-6 lift-in lift-in-1">
+        <div class="relative bg-white rounded-3xl ring-1 ring-slate-200/80 shadow-sm px-4 sm:px-5 py-3.5 flex flex-wrap items-center gap-3 overflow-hidden">
+            <div class="absolute -top-12 -right-12 h-32 w-32 rounded-full bg-gradient-to-br from-indigo-200/40 to-fuchsia-100/0 blur-2xl pointer-events-none"></div>
+
+            <div class="relative flex items-center gap-2 pr-2 border-r border-slate-200">
+                <div class="h-8 w-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 flex items-center justify-center shadow-md shadow-indigo-500/30">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                </div>
+                <div>
+                    <div class="text-[10px] uppercase tracking-[0.22em] text-slate-400 leading-none">Window</div>
+                    <div class="text-xs font-semibold text-slate-700 mt-0.5">{{ $periodLabel }}</div>
+                </div>
             </div>
-            <div class="flex flex-wrap gap-1.5">
+
+            <div class="relative flex flex-wrap gap-1.5">
                 @foreach($presets as $key => $label)
                     @php $active = $periodKey === $key; @endphp
                     <a href="?period={{ $key }}"
                        class="px-3 py-1.5 rounded-xl text-xs font-medium ring-1 transition
                               {{ $active
-                                    ? 'bg-indigo-600 text-white ring-indigo-600 shadow-sm'
-                                    : 'bg-slate-50 text-slate-700 ring-slate-200 hover:bg-slate-100' }}">
+                                    ? 'bg-gradient-to-br from-indigo-600 to-violet-600 text-white ring-indigo-500 shadow-md shadow-indigo-500/30'
+                                    : 'bg-slate-50 text-slate-700 ring-slate-200 hover:bg-white hover:ring-indigo-200 hover:shadow-sm' }}">
                         {{ $label }}
                     </a>
                 @endforeach
             </div>
 
-            <form method="GET" action="{{ route('reports.page') }}" class="ml-auto flex items-center gap-2">
-                <span class="text-[11px] uppercase tracking-widest text-slate-500 hidden sm:inline">Custom</span>
-                <input type="date" name="from" value="{{ $range['from']->format('Y-m-d') }}"
-                       class="text-xs rounded-lg border border-slate-200 px-2 py-1.5 focus:border-indigo-400 focus:ring-1 focus:ring-indigo-200">
-                <span class="text-slate-400 text-xs">→</span>
-                <input type="date" name="to" value="{{ $range['to']->format('Y-m-d') }}"
-                       class="text-xs rounded-lg border border-slate-200 px-2 py-1.5 focus:border-indigo-400 focus:ring-1 focus:ring-indigo-200">
-                <button class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">Apply</button>
+            <form method="GET" action="{{ route('reports.page') }}" class="relative ml-auto flex items-center gap-2">
+                <span class="text-[10px] uppercase tracking-widest text-slate-400 hidden sm:inline">Custom</span>
+                <div class="inline-flex items-center gap-1.5 rounded-xl ring-1 ring-slate-200 bg-slate-50/60 px-1.5 py-1">
+                    <input type="date" name="from" value="{{ $range['from']->format('Y-m-d') }}"
+                           class="text-xs bg-transparent border-0 px-1 py-0.5 focus:outline-none focus:ring-0 tabular-nums">
+                    <span class="text-slate-300 text-xs">→</span>
+                    <input type="date" name="to" value="{{ $range['to']->format('Y-m-d') }}"
+                           class="text-xs bg-transparent border-0 px-1 py-0.5 focus:outline-none focus:ring-0 tabular-nums">
+                </div>
+                <button class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 active:scale-[0.98] transition">Apply</button>
+                @if($periodKey === 'custom')
+                    <a href="{{ route('reports.page') }}" class="text-[11px] text-slate-400 hover:text-slate-700 transition">reset</a>
+                @endif
             </form>
         </div>
-        <p class="text-[11px] text-slate-400 mt-1.5 px-1">Showing <span class="font-medium text-slate-600">{{ $periodLabel }}</span> · {{ $range['from']->format('d M Y') }} → {{ $range['to']->format('d M Y') }}. KPI cards compare against the immediately preceding window of the same length.</p>
+        <p class="text-[11px] text-slate-400 mt-2 px-1">
+            <svg class="inline h-3 w-3 -mt-0.5 mr-0.5 text-slate-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            KPI cards compare the selected window against the immediately preceding window of the same length.
+        </p>
     </section>
 
     {{-- ============ Hero KPI strip with deltas ============ --}}
@@ -83,28 +130,41 @@
         };
         $heroCards = [
             ['label' => 'Tasks completed', 'value' => $hero['current']['completed'], 'fmt' => fn($v) => number_format($v),
-             'delta' => $deltaPill($hero['delta']['completed'], '%')],
+             'delta' => $deltaPill($hero['delta']['completed'], '%'),
+             'icon'  => 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
+             'tone'  => 'from-emerald-400 to-teal-500', 'glow' => 'glow-emerald'],
             ['label' => 'On-time rate', 'value' => $hero['current']['on_time_rate'], 'fmt' => fn($v) => $v === null ? '—' : $v.'%',
-             'delta' => $deltaPill($hero['delta']['on_time'], ' pts')],
+             'delta' => $deltaPill($hero['delta']['on_time'], ' pts'),
+             'icon'  => 'M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z',
+             'tone'  => 'from-sky-400 to-indigo-500', 'glow' => 'glow-indigo'],
             ['label' => 'Σ KPI earned', 'value' => $hero['current']['kpi_total'], 'fmt' => fn($v) => number_format($v, 1),
-             'delta' => $deltaPill($hero['delta']['kpi'], '%')],
+             'delta' => $deltaPill($hero['delta']['kpi'], '%'),
+             'icon'  => 'M13 2L3 14h7l-1 8 10-12h-7l1-8z',
+             'tone'  => 'from-violet-400 to-fuchsia-500', 'glow' => 'glow-violet'],
             ['label' => 'Avg delay (wd)', 'value' => $hero['current']['avg_delay'], 'fmt' => fn($v) => $v === null ? '—' : ($v > 0 ? '+'.number_format($v,2) : number_format($v,2)),
-             'delta' => $deltaPill($hero['delta']['avg_delay'], ' wd', true)],
+             'delta' => $deltaPill($hero['delta']['avg_delay'], ' wd', true),
+             'icon'  => 'M12 8v5l3 2M3 12a9 9 0 1018 0 9 9 0 00-18 0z',
+             'tone'  => 'from-rose-400 to-pink-500', 'glow' => 'glow-rose'],
         ];
     @endphp
 
     <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
         @foreach($heroCards as $i => $card)
-            <div class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-4 sm:p-5 relative overflow-hidden">
-                <div class="text-[10px] uppercase tracking-[0.22em] text-slate-500">{{ $card['label'] }}</div>
-                <div class="mt-2 text-3xl sm:text-4xl font-semibold tabular-nums tracking-tight leading-none">
+            <div class="lift-in lift-in-{{ $i + 1 }} group relative overflow-hidden bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-4 sm:p-5 hover:-translate-y-0.5 hover:shadow-md transition-all duration-300 {{ $card['glow'] }}">
+                <div class="absolute -top-12 -right-12 h-32 w-32 rounded-full bg-gradient-to-br {{ $card['tone'] }} opacity-10 blur-2xl pointer-events-none group-hover:opacity-20 transition-opacity"></div>
+
+                <div class="flex items-start justify-between">
+                    <div class="h-10 w-10 rounded-2xl bg-gradient-to-br {{ $card['tone'] }} flex items-center justify-center shadow-lg">
+                        <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="{{ $card['icon'] }}"/></svg>
+                    </div>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full {{ $card['delta'][1] }} shrink-0">{{ $card['delta'][0] }}</span>
+                </div>
+
+                <div class="mt-3 text-[10px] uppercase tracking-[0.22em] text-slate-500">{{ $card['label'] }}</div>
+                <div class="mt-1 text-3xl sm:text-4xl font-semibold tabular-nums tracking-tight leading-none">
                     {{ ($card['fmt'])($card['value']) }}
                 </div>
-                <div class="mt-2 flex items-center justify-between">
-                    <span class="text-[10px] text-slate-400">vs prev period</span>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full {{ $card['delta'][1] }}">{{ $card['delta'][0] }}</span>
-                </div>
-                <div class="absolute -bottom-10 -right-10 h-24 w-24 rounded-full bg-gradient-to-br from-indigo-200/60 to-violet-100/0 blur-2xl pointer-events-none"></div>
+                <div class="mt-2 text-[10px] text-slate-400">vs prev period</div>
             </div>
         @endforeach
     </section>
@@ -139,19 +199,33 @@
         $tickEvery = max(1, (int) ceil($count / 8));
     @endphp
 
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 mb-6">
-        <header class="flex items-end justify-between mb-3 gap-3 flex-wrap">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Throughput</h3>
-                <p class="text-xs text-slate-500">
-                    Workflow tasks created vs completed
-                    @if($throughput['bucket'] === 'week') per week @else per day @endif
-                    across the selected window.
-                </p>
+    <section class="lift-in lift-in-5 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 mb-6 relative overflow-hidden">
+        <div class="absolute -top-20 -right-20 h-48 w-48 rounded-full bg-gradient-to-br from-indigo-100 to-emerald-50 opacity-50 blur-3xl pointer-events-none"></div>
+        <header class="relative flex items-end justify-between mb-4 gap-3 flex-wrap">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-indigo-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 17l6-6 4 4 8-8M21 3v6h-6"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Throughput</h3>
+                    <p class="text-xs text-slate-500">
+                        Workflow tasks created vs completed
+                        @if($throughput['bucket'] === 'week') per week @else per day @endif
+                        across the selected window.
+                    </p>
+                </div>
             </div>
-            <div class="flex items-center gap-4 text-xs">
-                <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-indigo-500"></span> Created <span class="tabular-nums text-slate-500">({{ $fmt($throughput['totals']['created']) }})</span></div>
-                <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-emerald-500"></span> Completed <span class="tabular-nums text-slate-500">({{ $fmt($throughput['totals']['completed']) }})</span></div>
+            <div class="flex items-center gap-2 text-xs">
+                <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 ring-1 ring-indigo-100">
+                    <span class="h-2 w-2 rounded-full bg-indigo-500"></span>
+                    <span class="text-indigo-700 font-medium">Created</span>
+                    <span class="tabular-nums text-indigo-600/70">{{ $fmt($throughput['totals']['created']) }}</span>
+                </div>
+                <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 ring-1 ring-emerald-100">
+                    <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
+                    <span class="text-emerald-700 font-medium">Completed</span>
+                    <span class="tabular-nums text-emerald-600/70">{{ $fmt($throughput['totals']['completed']) }}</span>
+                </div>
             </div>
         </header>
 
@@ -218,10 +292,16 @@
 
     <section class="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 mb-6">
         {{-- Lifecycle column --}}
-        <div class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6">
-            <header class="mb-3">
-                <h3 class="text-sm font-semibold tracking-tight">Task lifecycle (snapshot)</h3>
-                <p class="text-[11px] text-slate-500">Where every task in the system sits right now. Locked + Open + In progress + Done sums to total.</p>
+        <div class="lift-in lift-in-1 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 relative overflow-hidden hover:shadow-md transition-shadow">
+            <div class="absolute -top-16 -right-16 h-40 w-40 rounded-full bg-gradient-to-br from-indigo-100 to-emerald-50 opacity-60 blur-3xl pointer-events-none"></div>
+            <header class="relative mb-4 flex items-start gap-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h3 class="text-sm font-semibold tracking-tight">Task lifecycle <span class="text-slate-400 font-normal">· snapshot</span></h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Where every task in the system sits right now. Locked + Open + In progress + Done sums to total.</p>
+                </div>
             </header>
             @php
                 $lifecycle = [
@@ -259,24 +339,32 @@
         </div>
 
         {{-- Project mix donut --}}
-        <div class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6">
-            <header class="mb-3">
-                <h3 class="text-sm font-semibold tracking-tight">Project mix</h3>
-                <p class="text-[11px] text-slate-500">Snapshot of every project by status.</p>
+        <div class="lift-in lift-in-2 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 relative overflow-hidden hover:shadow-md transition-shadow">
+            <div class="absolute -top-16 -right-16 h-40 w-40 rounded-full bg-gradient-to-br from-violet-100 to-rose-50 opacity-60 blur-3xl pointer-events-none"></div>
+            <header class="relative mb-4 flex items-start gap-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-500 flex items-center justify-center shadow-md shadow-violet-500/25 shrink-0">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h3 class="text-sm font-semibold tracking-tight">Project mix</h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Snapshot of every project by status.</p>
+                </div>
             </header>
-            <div class="flex items-center gap-4">
-                <div class="relative h-32 w-32 rounded-full" style="background: {{ $statusDonut['css'] }}">
-                    <div class="absolute inset-3 rounded-full bg-white flex flex-col items-center justify-center">
-                        <span class="text-2xl font-semibold tabular-nums">{{ $statusDonut['total'] }}</span>
-                        <span class="text-[9px] uppercase tracking-widest text-slate-400">projects</span>
+            <div class="relative flex items-center gap-4">
+                <div class="relative h-32 w-32 rounded-full shadow-inner" style="background: {{ $statusDonut['css'] }}">
+                    <div class="absolute inset-3 rounded-full bg-white shadow-sm flex flex-col items-center justify-center">
+                        <span class="text-2xl font-semibold tabular-nums tracking-tight">{{ $statusDonut['total'] }}</span>
+                        <span class="text-[9px] uppercase tracking-widest text-slate-400 mt-0.5">projects</span>
                     </div>
                 </div>
                 <ul class="flex-1 space-y-1.5 text-xs">
                     @foreach($statusMix as $s)
+                        @php $pct = $statusDonut['total'] > 0 ? round($s['count'] / $statusDonut['total'] * 100) : 0; @endphp
                         <li class="flex items-center gap-2">
-                            <span class="h-2.5 w-2.5 rounded-full" style="background: {{ $s['color'] }}"></span>
-                            <span class="text-slate-600 flex-1">{{ $s['label'] }}</span>
-                            <span class="tabular-nums font-medium">{{ $s['count'] }}</span>
+                            <span class="h-2.5 w-2.5 rounded-full shrink-0" style="background: {{ $s['color'] }}"></span>
+                            <span class="text-slate-600 flex-1 truncate">{{ $s['label'] }}</span>
+                            <span class="tabular-nums font-medium text-slate-700">{{ $s['count'] }}</span>
+                            <span class="tabular-nums text-[10px] text-slate-400 w-9 text-right">{{ $pct }}%</span>
                         </li>
                     @endforeach
                 </ul>
@@ -284,27 +372,36 @@
         </div>
 
         {{-- TSR method mix donut (period-scoped) --}}
-        <div class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6">
-            <header class="mb-3">
-                <h3 class="text-sm font-semibold tracking-tight">Time by TSR method</h3>
-                <p class="text-[11px] text-slate-500">Share of completed-task client-hours in the window, grouped by method.</p>
+        <div class="lift-in lift-in-3 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 relative overflow-hidden hover:shadow-md transition-shadow">
+            <div class="absolute -top-16 -right-16 h-40 w-40 rounded-full bg-gradient-to-br from-sky-100 to-emerald-50 opacity-60 blur-3xl pointer-events-none"></div>
+            <header class="relative mb-4 flex items-start gap-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-md shadow-sky-500/25 shrink-0">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                </div>
+                <div class="min-w-0">
+                    <h3 class="text-sm font-semibold tracking-tight">Time by TSR method</h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Share of completed-task client-hours in the window, grouped by method.</p>
+                </div>
             </header>
             @if(count($methodMix) === 0)
-                <div class="py-10 text-center text-xs text-slate-400">No completed work in this window yet.</div>
+                <div class="relative py-10 text-center text-xs text-slate-400">
+                    <svg class="h-8 w-8 mx-auto text-slate-200 mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3z"/></svg>
+                    No completed work in this window yet.
+                </div>
             @else
-                <div class="flex items-center gap-4">
-                    <div class="relative h-32 w-32 rounded-full" style="background: {{ $methodDonut['css'] }}">
-                        <div class="absolute inset-3 rounded-full bg-white flex flex-col items-center justify-center">
-                            <span class="text-2xl font-semibold tabular-nums">{{ $fmt(array_sum(array_column($methodMix, 'hours')), 0) }}</span>
-                            <span class="text-[9px] uppercase tracking-widest text-slate-400">client h</span>
+                <div class="relative flex items-center gap-4">
+                    <div class="relative h-32 w-32 rounded-full shadow-inner" style="background: {{ $methodDonut['css'] }}">
+                        <div class="absolute inset-3 rounded-full bg-white shadow-sm flex flex-col items-center justify-center">
+                            <span class="text-2xl font-semibold tabular-nums tracking-tight">{{ $fmt(array_sum(array_column($methodMix, 'hours')), 0) }}</span>
+                            <span class="text-[9px] uppercase tracking-widest text-slate-400 mt-0.5">client h</span>
                         </div>
                     </div>
                     <ul class="flex-1 space-y-1.5 text-xs">
                         @foreach($methodMix as $m)
                             <li class="flex items-center gap-2">
-                                <span class="h-2.5 w-2.5 rounded-full" style="background: {{ $m['color'] }}"></span>
+                                <span class="h-2.5 w-2.5 rounded-full shrink-0" style="background: {{ $m['color'] }}"></span>
                                 <span class="text-slate-600 flex-1 truncate">{{ $m['method'] }}</span>
-                                <span class="tabular-nums text-slate-500">{{ $fmt($m['hours'], 1) }}h</span>
+                                <span class="tabular-nums text-slate-700 font-medium">{{ $fmt($m['hours'], 1) }}h</span>
                                 <span class="tabular-nums text-[10px] text-slate-400 w-10 text-right">{{ $m['pct'] }}%</span>
                             </li>
                         @endforeach
@@ -318,44 +415,65 @@
     @php
         $maxKpi = max($workload->max('total_kpi') ?: 1, 1);
     @endphp
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 mb-6">
-        <header class="flex items-end justify-between mb-4 gap-3 flex-wrap">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Workload by engineer</h3>
-                <p class="text-xs text-slate-500">KPI earned + still on the plate within the window. Stacked: <span class="text-emerald-600">done</span> over <span class="text-indigo-600">open / in progress</span>.</p>
+    <section class="lift-in lift-in-6 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 mb-6 relative overflow-hidden">
+        <div class="absolute -top-20 -right-20 h-48 w-48 rounded-full bg-gradient-to-br from-emerald-100 to-indigo-50 opacity-50 blur-3xl pointer-events-none"></div>
+        <header class="relative flex items-end justify-between mb-5 gap-3 flex-wrap">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 flex items-center justify-center shadow-lg shadow-emerald-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-3a4 4 0 110-8 4 4 0 010 8zm7-2a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Workload by engineer</h3>
+                    <p class="text-xs text-slate-500">KPI earned + still on the plate within the window. Stacked: <span class="text-emerald-600 font-medium">done</span> over <span class="text-indigo-600 font-medium">open / in progress</span>.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">{{ $workload->count() }} engineers in window</span>
+            <span class="text-[11px] text-slate-400 tabular-nums px-2.5 py-1 rounded-full bg-slate-50 ring-1 ring-slate-100">{{ $workload->count() }} engineers in window</span>
         </header>
         @if($workload->isEmpty())
-            <div class="py-10 text-center text-sm text-slate-400">Nothing assigned in this window.</div>
+            <div class="relative py-12 text-center text-sm text-slate-400">
+                <svg class="h-10 w-10 mx-auto text-slate-200 mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-3a4 4 0 110-8 4 4 0 010 8z"/></svg>
+                Nothing assigned in this window.
+            </div>
         @else
-            <ul class="space-y-2.5">
-                @foreach($workload as $w)
+            <ul class="relative space-y-2">
+                @foreach($workload as $idx => $w)
                     @php
                         $totalPct = $w['total_kpi'] / $maxKpi * 100;
                         $donePct  = $w['total_kpi'] > 0 ? $w['done_kpi']  / $w['total_kpi'] * 100 : 0;
                         $openPct  = 100 - $donePct;
+                        $palette  = $avatarPalette[$idx % count($avatarPalette)];
                     @endphp
-                    <li class="grid grid-cols-12 gap-2 items-center">
-                        <div class="col-span-3 min-w-0">
-                            <div class="text-sm font-medium truncate">{{ $w['name'] }}</div>
-                            <div class="text-[10px] uppercase tracking-wide text-slate-400">{{ $w['role'] }}</div>
+                    <li class="grid grid-cols-12 gap-3 items-center px-2 py-2 rounded-xl hover:bg-slate-50/70 transition">
+                        <div class="col-span-4 sm:col-span-3 min-w-0 flex items-center gap-2.5">
+                            <div class="relative shrink-0">
+                                <div class="h-9 w-9 rounded-xl bg-gradient-to-br {{ $palette }} flex items-center justify-center text-white text-[11px] font-bold shadow-sm">
+                                    {{ $initials($w['name']) }}
+                                </div>
+                                @if($idx < 3)
+                                    @php $medal = ['bg-amber-400 ring-amber-100', 'bg-slate-300 ring-slate-100', 'bg-orange-400 ring-orange-100'][$idx]; @endphp
+                                    <span class="absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full {{ $medal }} ring-2 text-[9px] font-bold text-white flex items-center justify-center">{{ $idx + 1 }}</span>
+                                @endif
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-sm font-medium truncate leading-tight">{{ $w['name'] }}</div>
+                                <div class="text-[10px] uppercase tracking-wide text-slate-400 leading-tight mt-0.5">{{ $w['role'] }}</div>
+                            </div>
                         </div>
-                        <div class="col-span-7">
-                            <div class="h-3 rounded-full bg-slate-100 overflow-hidden">
-                                <div class="h-full flex" style="width: {{ $totalPct }}%">
-                                    <div class="bg-emerald-500" style="width: {{ $donePct }}%"></div>
-                                    <div class="bg-indigo-500" style="width: {{ $openPct }}%"></div>
+                        <div class="col-span-6 sm:col-span-7">
+                            <div class="h-3 rounded-full bg-slate-100 overflow-hidden shadow-inner">
+                                <div class="h-full flex transition-all duration-500" style="width: {{ $totalPct }}%">
+                                    <div class="bg-gradient-to-r from-emerald-500 to-emerald-400" style="width: {{ $donePct }}%"></div>
+                                    <div class="bg-gradient-to-r from-indigo-500 to-indigo-400" style="width: {{ $openPct }}%"></div>
                                 </div>
                             </div>
-                            <div class="text-[10px] text-slate-400 mt-0.5 tabular-nums flex gap-3">
-                                <span><span class="text-emerald-600 font-medium">{{ $w['done_count'] }}</span> done</span>
-                                <span><span class="text-indigo-600 font-medium">{{ $w['open_count'] }}</span> open</span>
+                            <div class="text-[10px] text-slate-400 mt-1 tabular-nums flex gap-3">
+                                <span><span class="text-emerald-600 font-semibold">{{ $w['done_count'] }}</span> done</span>
+                                <span><span class="text-indigo-600 font-semibold">{{ $w['open_count'] }}</span> open</span>
                             </div>
                         </div>
                         <div class="col-span-2 text-right tabular-nums">
-                            <div class="text-sm font-semibold">{{ $fmt($w['total_kpi'], 1) }}</div>
-                            <div class="text-[10px] text-slate-400">KPI</div>
+                            <div class="text-sm font-bold text-slate-800">{{ $fmt($w['total_kpi'], 1) }}</div>
+                            <div class="text-[10px] uppercase tracking-wide text-slate-400">KPI</div>
                         </div>
                     </li>
                 @endforeach
@@ -364,20 +482,24 @@
     </section>
 
     {{-- ============ Client portfolio ============ --}}
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
-        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-3">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Client portfolio</h3>
-                <p class="text-xs text-slate-500">Roll-up across every client — ranked by overdue task count so the watchlist is on top.</p>
+    <section class="lift-in bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
+        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-4 border-b border-slate-100">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 flex items-center justify-center shadow-lg shadow-amber-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Client portfolio</h3>
+                    <p class="text-xs text-slate-500">Roll-up across every client — ranked by overdue task count so the watchlist is on top.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">{{ $clients->count() }} clients</span>
+            <span class="text-[11px] text-slate-400 tabular-nums px-2.5 py-1 rounded-full bg-slate-50 ring-1 ring-slate-100">{{ $clients->count() }} clients</span>
         </header>
         <div class="overflow-x-auto">
             <table class="w-full text-sm min-w-[820px]">
-                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <thead class="bg-slate-50/80 text-xs uppercase tracking-wide text-slate-500 backdrop-blur">
                     <tr>
                         <th class="px-3 py-2 text-left">Client</th>
-                        <th class="px-3 py-2 text-left">Priority</th>
                         <th class="px-3 py-2 text-right">Projects (active / total)</th>
                         <th class="px-3 py-2 text-right">Tasks (done / total)</th>
                         <th class="px-3 py-2 text-right">Client h</th>
@@ -389,11 +511,6 @@
                     @forelse($clients as $c)
                         <tr class="border-t border-slate-100 hover:bg-slate-50/60">
                             <td class="px-3 py-2 font-medium">{{ $c['name'] }}</td>
-                            <td class="px-3 py-2">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide {{ $priorityBadge[$c['priority']] ?? 'bg-slate-100 text-slate-500' }}">
-                                    {{ $c['priority'] }}
-                                </span>
-                            </td>
                             <td class="px-3 py-2 text-right tabular-nums">
                                 <span class="text-violet-700 font-medium">{{ $c['active_projects'] }}</span>
                                 <span class="text-slate-400"> / {{ $c['projects'] }}</span>
@@ -415,7 +532,7 @@
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="7" class="py-10 text-center text-slate-400">No clients yet.</td></tr>
+                        <tr><td colspan="6" class="py-10 text-center text-slate-400">No clients yet.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -423,17 +540,22 @@
     </section>
 
     {{-- ============ Project health ============ --}}
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
-        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-3">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Project health</h3>
-                <p class="text-xs text-slate-500">Active / on-hold projects. Sorted by overdue tasks then worst-task delay.</p>
+    <section class="lift-in bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
+        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-4 border-b border-slate-100">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-rose-500 to-pink-500 flex items-center justify-center shadow-lg shadow-rose-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Project health</h3>
+                    <p class="text-xs text-slate-500">Active / on-hold projects. Sorted by overdue tasks then worst-task delay.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">{{ $projects->count() }} projects</span>
+            <span class="text-[11px] text-slate-400 tabular-nums px-2.5 py-1 rounded-full bg-slate-50 ring-1 ring-slate-100">{{ $projects->count() }} projects</span>
         </header>
         <div class="overflow-x-auto">
             <table class="w-full text-sm min-w-[940px]">
-                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <thead class="bg-slate-50/80 text-xs uppercase tracking-wide text-slate-500 backdrop-blur">
                     <tr>
                         <th class="px-3 py-2 text-left">Project</th>
                         <th class="px-3 py-2 text-left">Client</th>
@@ -496,10 +618,16 @@
 
     {{-- ============ Case-change request stats ============ --}}
     <section class="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-5 mb-6">
-        <div class="lg:col-span-3 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6">
-            <header class="mb-3">
-                <h3 class="text-sm font-semibold tracking-tight">Case-change requests</h3>
-                <p class="text-[11px] text-slate-500">Engineers asking to flip a task to edit / redesign in the window, and what reviewers decided.</p>
+        <div class="lift-in lg:col-span-3 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 relative overflow-hidden hover:shadow-md transition-shadow">
+            <div class="absolute -top-16 -right-16 h-40 w-40 rounded-full bg-gradient-to-br from-amber-100 to-rose-50 opacity-60 blur-3xl pointer-events-none"></div>
+            <header class="relative mb-4 flex items-start gap-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-amber-500 to-rose-500 flex items-center justify-center shadow-md shadow-amber-500/25 shrink-0">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-sm font-semibold tracking-tight">Case-change requests</h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Engineers asking to flip a task to edit / redesign in the window, and what reviewers decided.</p>
+                </div>
             </header>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 @php
@@ -543,10 +671,16 @@
         </div>
 
         {{-- Quick portfolio chips alongside --}}
-        <div class="lg:col-span-2 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6">
-            <header class="mb-3">
-                <h3 class="text-sm font-semibold tracking-tight">At a glance</h3>
-                <p class="text-[11px] text-slate-500">Current portfolio. Numbers ignore the period filter — they describe the system as-is.</p>
+        <div class="lift-in lg:col-span-2 bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm p-5 sm:p-6 relative overflow-hidden hover:shadow-md transition-shadow">
+            <div class="absolute -top-16 -right-16 h-40 w-40 rounded-full bg-gradient-to-br from-slate-100 to-indigo-50 opacity-60 blur-3xl pointer-events-none"></div>
+            <header class="relative mb-4 flex items-start gap-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-slate-700 to-slate-900 flex items-center justify-center shadow-md shadow-slate-700/25 shrink-0">
+                    <svg class="h-4 w-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-sm font-semibold tracking-tight">At a glance</h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Current portfolio. Numbers ignore the period filter — they describe the system as-is.</p>
+                </div>
             </header>
             @php
                 $glance = [
@@ -575,18 +709,23 @@
     </section>
 
     {{-- ============ Employee performance (lifetime) ============ --}}
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
-        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-3">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Employee performance · lifetime</h3>
-                <p class="text-xs text-slate-500">Ranked by total KPI earned. On-time rate is over finished tasks only. Doesn't honor the period filter — this is a career snapshot.</p>
+    <section class="lift-in bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
+        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-4 border-b border-slate-100">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 flex items-center justify-center shadow-lg shadow-violet-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3zm12-3c0 1.657-1.343 3-3 3s-3-1.343-3-3 1.343-3 3-3 3 1.343 3 3z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Employee performance <span class="text-slate-400 font-normal text-sm">· in window</span></h3>
+                    <p class="text-xs text-slate-500">Ranked by total KPI earned. On-time rate is over finished tasks only.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">{{ count($employees) }} engineers</span>
+            <span class="text-[11px] text-slate-400 tabular-nums px-2.5 py-1 rounded-full bg-slate-50 ring-1 ring-slate-100">{{ count($employees) }} engineers</span>
         </header>
 
         <div class="overflow-x-auto">
             <table class="w-full text-sm min-w-[860px]">
-                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <thead class="bg-slate-50/80 text-xs uppercase tracking-wide text-slate-500 backdrop-blur">
                     <tr>
                         <th class="px-3 py-2 text-left">#</th>
                         <th class="px-3 py-2 text-left">Employee</th>
@@ -602,9 +741,24 @@
                 </thead>
                 <tbody>
                     @forelse($employees as $i => $row)
-                        <tr class="border-t border-slate-100 hover:bg-slate-50/60">
-                            <td class="px-3 py-2 tabular-nums text-slate-400">{{ $i + 1 }}</td>
-                            <td class="px-3 py-2 font-medium">{{ $row['name'] }}</td>
+                        @php $palette = $avatarPalette[$i % count($avatarPalette)]; @endphp
+                        <tr class="border-t border-slate-100 hover:bg-slate-50/60 transition">
+                            <td class="px-3 py-2 tabular-nums">
+                                @if($i < 3)
+                                    @php $medal = ['bg-gradient-to-br from-amber-400 to-amber-500 text-white', 'bg-gradient-to-br from-slate-300 to-slate-400 text-white', 'bg-gradient-to-br from-orange-400 to-orange-500 text-white'][$i]; @endphp
+                                    <span class="inline-flex items-center justify-center h-6 w-6 rounded-full text-[10px] font-bold shadow-sm {{ $medal }}">{{ $i + 1 }}</span>
+                                @else
+                                    <span class="text-slate-400 px-1.5">{{ $i + 1 }}</span>
+                                @endif
+                            </td>
+                            <td class="px-3 py-2">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="h-7 w-7 rounded-lg bg-gradient-to-br {{ $palette }} flex items-center justify-center text-white text-[10px] font-bold shadow-sm shrink-0">
+                                        {{ $initials($row['name']) }}
+                                    </div>
+                                    <span class="font-medium">{{ $row['name'] }}</span>
+                                </div>
+                            </td>
                             <td class="px-3 py-2">
                                 <span class="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-700">
                                     {{ $row['role'] }}
@@ -646,18 +800,23 @@
     </section>
 
     {{-- ============ Top delayed tasks ============ --}}
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
-        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-3">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">Most delayed tasks</h3>
-                <p class="text-xs text-slate-500">Live tasks (or recently finished) whose engineer-actual finish beats the client-promised finish by the most working days.</p>
+    <section class="lift-in bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
+        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-4 border-b border-slate-100">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center shadow-lg shadow-rose-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">Most delayed tasks</h3>
+                    <p class="text-xs text-slate-500">Live tasks (or recently finished) whose engineer-actual finish beats the client-promised finish by the most working days.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">top {{ count($topDelays) }}</span>
+            <span class="text-[11px] text-rose-600 tabular-nums px-2.5 py-1 rounded-full bg-rose-50 ring-1 ring-rose-100 font-medium">top {{ count($topDelays) }}</span>
         </header>
 
         <div class="overflow-x-auto">
             <table class="w-full text-sm min-w-[820px]">
-                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <thead class="bg-slate-50/80 text-xs uppercase tracking-wide text-slate-500 backdrop-blur">
                     <tr>
                         <th class="px-3 py-2 text-left">Task</th>
                         <th class="px-3 py-2 text-left">TSR</th>
@@ -702,18 +861,23 @@
     </section>
 
     {{-- ============ TSR overrun leaderboard ============ --}}
-    <section class="bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
-        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-3">
-            <div>
-                <h3 class="text-base font-semibold tracking-tight">TSRs that consistently overrun</h3>
-                <p class="text-xs text-slate-500">Average delay across every completed run of a TSR, filtered to ≥ 3 finished runs. Case mix shows whether the TSR is mostly being treated as Normal / edit / redesign — high redesign share usually explains the overrun.</p>
+    <section class="lift-in bg-white rounded-3xl ring-1 ring-slate-200 shadow-sm overflow-hidden mb-6">
+        <header class="flex items-end justify-between gap-3 p-5 sm:p-6 pb-4 border-b border-slate-100">
+            <div class="flex items-start gap-3">
+                <div class="h-10 w-10 rounded-2xl bg-gradient-to-br from-amber-500 to-rose-500 flex items-center justify-center shadow-lg shadow-amber-500/25 shrink-0">
+                    <svg class="h-4.5 w-4.5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6M9 16h6M9 8h6M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-base font-semibold tracking-tight">TSRs that consistently overrun</h3>
+                    <p class="text-xs text-slate-500">Average delay across every completed run of a TSR (≥ 3 finished runs). Case mix shows the Normal / edit / redesign split — high redesign share usually explains the overrun.</p>
+                </div>
             </div>
-            <span class="text-[11px] text-slate-400 tabular-nums">top {{ count($tsrOverruns) }}</span>
+            <span class="text-[11px] text-amber-700 tabular-nums px-2.5 py-1 rounded-full bg-amber-50 ring-1 ring-amber-100 font-medium">top {{ count($tsrOverruns) }}</span>
         </header>
 
         <div class="overflow-x-auto">
             <table class="w-full text-sm min-w-[820px]">
-                <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <thead class="bg-slate-50/80 text-xs uppercase tracking-wide text-slate-500 backdrop-blur">
                     <tr>
                         <th class="px-3 py-2 text-left">#</th>
                         <th class="px-3 py-2 text-left">TSR</th>

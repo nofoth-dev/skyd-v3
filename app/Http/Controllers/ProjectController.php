@@ -63,6 +63,7 @@ class ProjectController extends Controller
                 }
             }],
             'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'address'        => ['nullable', 'string', 'max:255'],
             // Contract value drives Phase 7 — Won Contract — 33/66/100 TSRs
             // auto-create payment rows at apply-template time. Without it,
             // those tasks materialise as normal Finance tasks and the
@@ -139,6 +140,7 @@ class ProjectController extends Controller
                 }
             }],
             'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'address'        => ['nullable', 'string', 'max:255'],
             'client_id'      => ['sometimes', 'exists:clients,id'],
             'contract_value' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'currency'       => ['sometimes', 'nullable', 'string', 'size:3'],

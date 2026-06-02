@@ -150,17 +150,29 @@ class TaskScheduler
      *   1. queue_order (admin drag-and-drop overrides everything else)
      *   2. assigned_date (legacy default before drag-and-drop)
      *   3. id (stable tiebreaker)
+     *
+     * Swaps in a user-specific WorkingHoursCalendar (firm holidays OR'd with
+     * this engineer's leaves) for the duration of the recompute so P/Q skip
+     * the engineer's leave days — without polluting the shared calendar
+     * other callers may already be holding.
      */
     public function recomputeAssigneeQueue(int $userId): void
     {
-        WorkflowTask::query()
-            ->with(['tsr', 'workflow.project.client'])
-            ->where('assigned_to', $userId)
-            ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
-            ->orderBy('assigned_date')
-            ->orderBy('id')
-            ->get()
-            ->each(fn (WorkflowTask $t) => $this->recompute($t));
+        $previousCalendar = $this->calendar;
+        $this->calendar = WorkingHoursCalendar::forUser($userId);
+
+        try {
+            WorkflowTask::query()
+                ->with(['tsr', 'workflow.project.client'])
+                ->where('assigned_to', $userId)
+                ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
+                ->orderBy('assigned_date')
+                ->orderBy('id')
+                ->get()
+                ->each(fn (WorkflowTask $t) => $this->recompute($t));
+        } finally {
+            $this->calendar = $previousCalendar;
+        }
     }
 
     /**

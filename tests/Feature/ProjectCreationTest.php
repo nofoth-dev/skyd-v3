@@ -22,7 +22,7 @@ function projectCreationFixture(): array
         'name' => 'Admin', 'email' => 'a_' . uniqid() . '@x.test',
         'password' => 'x', 'role' => 'admin',
     ]);
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $tsr = Tsr::create(['name' => 'PM', 'kind' => 'main', 'method' => 'Resp', 'expect_hours' => 8, 'case' => 'Normal']);
 
     $template = WorkflowTemplate::create(['name' => 'Diamond', 'is_active' => true]);

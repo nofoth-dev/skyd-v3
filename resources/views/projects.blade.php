@@ -42,6 +42,8 @@
             'client_id'       => $p->client_id !== null ? (string) $p->client_id : '',
             'client'          => $p->client?->name,
             'status'          => $p->status,
+            'priority'        => $p->priority,
+            'address'         => $p->address,
             'lod'             => $p->lod,
             'area'            => $p->area,
             'sign_date'       => optional($p->sign_date)->format('Y-m-d'),
@@ -127,6 +129,22 @@
                                     <option value="hold">Hold</option>
                                     <option value="declined">Declined</option>
                                 </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-medium text-slate-600 mb-1">Priority</label>
+                                <select x-model="draft.priority"
+                                        class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                    <option value="standard">standard · 100%</option>
+                                    <option value="priority">priority · 80%</option>
+                                    <option value="critical">critical · 65%</option>
+                                </select>
+                                <p class="text-[10px] text-slate-400 mt-1">R4 — compresses client-promised hours</p>
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-medium text-slate-600 mb-1">Site address</label>
+                                <input x-model="draft.address"
+                                       placeholder="e.g. Al Khuwair, Muscat"
+                                       class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
                             </div>
                             <div class="sm:col-span-2">
                                 <label class="block text-xs font-medium text-slate-600 mb-1">Contract value (OMR)</label>
@@ -260,8 +278,10 @@
                             <th class="px-3 py-2.5 text-left">Project</th>
                             <th class="px-3 py-2.5 text-left">Client</th>
                             <th class="px-3 py-2.5 text-left">Status</th>
+                            <th class="px-3 py-2.5 text-left">Priority</th>
                             <th class="px-3 py-2.5 text-left">LOD</th>
                             <th class="px-3 py-2.5 text-right">Area</th>
+                            <th class="px-3 py-2.5 text-left">Address</th>
                             <th class="px-3 py-2.5 text-left">Sign date</th>
                             <th class="px-3 py-2.5 text-left">Start date</th>
                             <th class="px-3 py-2.5 text-left">Workflow</th>
@@ -309,6 +329,18 @@
                                 </td>
                                 <td class="px-3 py-1.5">
                                     @if($canManageProjects)
+                                    <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded capitalize focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                            x-model="row.priority" @change="save(row, 'priority')">
+                                        <option value="standard">standard</option>
+                                        <option value="priority">priority</option>
+                                        <option value="critical">critical</option>
+                                    </select>
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1 capitalize" x-text="row.priority"></span>
+                                    @endif
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
                                             x-model="row.lod" @change="save(row, 'lod')">
                                         <option>200</option><option>300</option><option>400</option>
@@ -334,6 +366,14 @@
                                         <span class="px-1 py-0.5 -mx-1 tabular-nums" x-text="row.area"></span>
                                         @endif
                                     </template>
+                                </td>
+                                <td class="px-3 py-1.5">
+                                    @if($canManageProjects)
+                                    <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-36 focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
+                                           x-model="row.address" @change="save(row, 'address')" placeholder="—">
+                                    @else
+                                    <span class="px-1 py-0.5 -mx-1" x-text="row.address || '—'"></span>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
                                     @if($canManageProjects)
@@ -395,7 +435,7 @@
                             </tr>
                         </template>
                         <tr x-show="rows.length === 0">
-                            <td colspan="9" class="py-12 text-center text-slate-400">No projects yet — click <strong>+ New Project</strong>.</td>
+                            <td colspan="11" class="py-12 text-center text-slate-400">No projects yet — click <strong>+ New Project</strong>.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -407,6 +447,7 @@
     function projectsGrid(initialRows, clients, templates) {
         const blank = () => ({
             name: '', client_id: '', status: 'in_progress',
+            priority: 'standard', address: '',
             lod: '400', area: 400, sign_date: '', start_date: '',
             // Accountant uses contract_value for Phase 7 (Won Contract pct
             // auto-payments). Leave null when the deal value isn't known
@@ -450,7 +491,8 @@
                     this.rows.unshift({
                         id: fresh.id, name: fresh.name,
                         client_id: fresh.client_id, client: fresh.client?.name,
-                        status: fresh.status, lod: fresh.lod, area: fresh.area,
+                        status: fresh.status, priority: fresh.priority, address: fresh.address,
+                        lod: fresh.lod, area: fresh.area,
                         sign_date: fresh.sign_date?.slice(0,10),
                         start_date: fresh.start_date?.slice(0,10),
                         has_workflow:    !!wf,

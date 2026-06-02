@@ -17,7 +17,7 @@ uses(RefreshDatabase::class);
  */
 function scheduledTask(array $overrides = []): WorkflowTask
 {
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $project = Project::create([
         'client_id' => $client->id,
         'name'      => 'P',
@@ -111,7 +111,7 @@ test('Q uses LOD × area when computing actual hours', function () {
     // Build a project with LOD 400 × area 600 = 1.15 × 1.31 = 1.5065
     // K = 8h, actual hours = 8 × 1.5065 = 12.052h
     // From Sun 09:00 + 12h = ? — 8h fills Sun, then 4h on Mon → Mon 13:00.
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $project = Project::create([
         'client_id' => $client->id,
         'name' => 'P', 'status' => 'in_progress',

@@ -2,24 +2,57 @@
 
 namespace App\Services;
 
+use App\Models\EmployeeLeave;
+use App\Models\Holiday;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 
 class WorkingHoursCalendar
 {
+    /**
+     * @param  array<string,bool>  $holidaySet  Set of 'Y-m-d' strings (keys) for
+     *                                          O(1) lookup. Both weekends and
+     *                                          holidays are treated identically
+     *                                          as "off days" — P/Q/S/T never
+     *                                          tick during them.
+     * @param  array<string,bool>  $leaveSet    Per-user leave dates ORed with
+     *                                          the firm holiday set. Empty on
+     *                                          the firm-wide calendar; populated
+     *                                          by {@see forUser()} when the
+     *                                          scheduler runs a per-engineer
+     *                                          queue chain.
+     */
     public function __construct(
         public int $startHour = 9,
         public int $endHour = 17,
         public array $weekendDays = [CarbonInterface::FRIDAY, CarbonInterface::SATURDAY],
+        public array $holidaySet = [],
+        public array $leaveSet = [],
     ) {}
 
     public static function fromConfig(): self
     {
+        $holidays = array_fill_keys(Holiday::dateSet(), true);
+
         return new self(
             startHour: (int) config('scheduling.workday_start_hour', 9),
             endHour: (int) config('scheduling.workday_end_hour', 17),
             weekendDays: (array) config('scheduling.weekend_days', [CarbonInterface::FRIDAY, CarbonInterface::SATURDAY]),
+            holidaySet: $holidays,
         );
+    }
+
+    /**
+     * Calendar variant that also masks the given user's per-employee leaves.
+     * Used by TaskScheduler when recomputing a single engineer's queue —
+     * leaves push that engineer's P/Q/S forward without affecting anyone
+     * else's chain.
+     */
+    public static function forUser(int $userId): self
+    {
+        $base = self::fromConfig();
+        $base->leaveSet = array_fill_keys(EmployeeLeave::dateSetFor($userId), true);
+        return $base;
     }
 
     public function hoursPerDay(): int
@@ -32,9 +65,34 @@ class WorkingHoursCalendar
         return in_array($dt->dayOfWeek, $this->weekendDays, true);
     }
 
+    public function isHoliday(CarbonInterface $dt): bool
+    {
+        return isset($this->holidaySet[$dt->format('Y-m-d')]);
+    }
+
+    /**
+     * True when the calendar was built via {@see forUser()} and the user
+     * has an EmployeeLeave row for this date. Always false on the firm-wide
+     * calendar (leaveSet stays empty there).
+     */
+    public function isOnLeave(CarbonInterface $dt): bool
+    {
+        return isset($this->leaveSet[$dt->format('Y-m-d')]);
+    }
+
+    /**
+     * True for any day this calendar should skip — weekend, firm-wide holiday,
+     * or (on a per-user calendar) one of that engineer's leave days. The
+     * scheduler treats all three identically.
+     */
+    public function isOffDay(CarbonInterface $dt): bool
+    {
+        return $this->isWeekend($dt) || $this->isHoliday($dt) || $this->isOnLeave($dt);
+    }
+
     /**
      * Snap a datetime to the next valid working moment:
-     *  - weekend -> next working day at startHour
+     *  - off-day (weekend or holiday) -> next working day at startHour
      *  - before startHour -> bump to startHour same day
      *  - at/after endHour -> next working day at startHour
      */
@@ -42,7 +100,7 @@ class WorkingHoursCalendar
     {
         $dt = CarbonImmutable::instance($dt);
 
-        if ($this->isWeekend($dt)) {
+        if ($this->isOffDay($dt)) {
             return $this->advanceToNextWorkingDay($dt)->setTime($this->startHour, 0);
         }
 
@@ -101,7 +159,7 @@ class WorkingHoursCalendar
     }
 
     /**
-     * Whole working days between two datetimes (date-level, mask Fri/Sat by default).
+     * Whole working days between two datetimes (date-level, mask weekends + holidays).
      * Same-day = 0 (matches NETWORKDAYS.INTL(...) - 1 in the sheet).
      */
     public function workingDaysBetween(CarbonInterface $from, CarbonInterface $to): int
@@ -123,7 +181,7 @@ class WorkingHoursCalendar
         $cur = $from;
         while ($cur->lessThan($to)) {
             $cur = $cur->addDay();
-            if (! $this->isWeekend($cur)) {
+            if (! $this->isOffDay($cur)) {
                 $count++;
             }
         }
@@ -134,7 +192,7 @@ class WorkingHoursCalendar
     private function advanceToNextWorkingDay(CarbonImmutable $dt): CarbonImmutable
     {
         $dt = $dt->addDay();
-        while ($this->isWeekend($dt)) {
+        while ($this->isOffDay($dt)) {
             $dt = $dt->addDay();
         }
         return $dt;

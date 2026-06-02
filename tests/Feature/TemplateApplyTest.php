@@ -21,7 +21,7 @@ uses(RefreshDatabase::class);
  */
 function templateApplyFixture(): array
 {
-    $client = ClientModel::create(['name' => 'Acme', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'Acme']);
     $project = Project::create([
         'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
         'lod' => '300', 'area' => 400, 'priority' => 'standard',
@@ -76,7 +76,7 @@ test('starting an empty workflow throws DomainException with a useful message', 
 });
 
 test('Project saving hook keeps status hold while no workflow exists, then up to in_progress when workflow starts', function () {
-    $client = ClientModel::create(['name' => 'X', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'X']);
 
     // Try to create a project as "in_progress" with no workflow → snapped to hold.
     $project = Project::create([

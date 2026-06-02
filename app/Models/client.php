@@ -11,8 +11,6 @@ class client extends Model
         'name',
         'email',
         'phone',
-        'address',
-        'priority',
     ];
 
     public function projects(): HasMany

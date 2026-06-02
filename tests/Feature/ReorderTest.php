@@ -28,7 +28,7 @@ function reorderFixture(): array
         'name' => 'Eng', 'email' => 'e_' . uniqid() . '@x.test',
         'password' => 'x', 'role' => 'engineer',
     ]);
-    $client = ClientModel::create(['name' => 'C', 'priority' => 'standard']);
+    $client = ClientModel::create(['name' => 'C']);
     $project = Project::create([
         'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
         'lod' => '300', 'area' => 400, 'priority' => 'standard',
