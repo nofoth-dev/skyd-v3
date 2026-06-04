@@ -24,14 +24,19 @@ class Project extends Model
         'priority',
         'contract_value',   // accounting Phase 1
         'currency',         // accounting Phase 1 (defaults OMR)
+        'hold_reason',      // why the project is paused (set when status=hold)
+        'hold_until',       // when the pause is meant to end
+        'hold_notified_at', // set once admin/PM were pinged the hold expired
     ];
 
     protected $casts = [
-        'sign_date'      => 'date',
-        'start_date'     => 'date',
-        'area'           => 'integer',
-        'lod'            => 'integer',
-        'contract_value' => 'decimal:2',
+        'sign_date'        => 'date',
+        'start_date'       => 'date',
+        'area'             => 'integer',
+        'lod'              => 'integer',
+        'contract_value'   => 'decimal:2',
+        'hold_until'       => 'date',
+        'hold_notified_at' => 'datetime',
     ];
 
     protected $attributes = [
@@ -42,7 +47,7 @@ class Project extends Model
 
     protected static function booted(): void
     {
-        // State-machine guard: a project can't be in_progress / done / issues
+        // State-machine guard: a project can't be in_progress / waiting / done
         // until it actually has a workflow. Without this the CRM shows
         // ghost rows like "Acme Advisory Retainer: in_progress · + Create
         // workflow" — a status that promises work is happening while there
@@ -60,7 +65,7 @@ class Project extends Model
             // default ('in_progress'), but a freshly-created project with no
             // workflow is exactly the state we need to snap down to 'hold'.
             $statusChanged = ! $project->exists || $project->isDirty('status');
-            $needsWorkflow = in_array($project->status, ['in_progress', 'done', 'issues'], true);
+            $needsWorkflow = in_array($project->status, ['in_progress', 'waiting', 'done'], true);
             if (! $statusChanged || ! $needsWorkflow) {
                 return;
             }
@@ -79,6 +84,18 @@ class Project extends Model
     public function client(): BelongsTo
     {
         return $this->belongsTo(client::class);
+    }
+
+    /**
+     * True once a held project has reached (or passed) its `hold_until` date.
+     * Used by the daily `holds:notify-expired` command to decide who to ping.
+     * `hold_until` is a date cast, so "expired" means today is on or after it.
+     */
+    public function holdExpired(): bool
+    {
+        return $this->status === 'hold'
+            && $this->hold_until !== null
+            && $this->hold_until->startOfDay()->lte(now()->startOfDay());
     }
 
     public function workflow(): HasOne

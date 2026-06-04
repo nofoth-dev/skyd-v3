@@ -24,6 +24,7 @@ class Subtask extends Model
         'description',
         'order',
         'status',
+        'status_before_hold',
         'employee_status',
         'assigned_date',
         'expected_hours',

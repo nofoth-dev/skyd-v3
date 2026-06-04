@@ -84,6 +84,11 @@
             'route' => 'holidays.page',
             'icon'  => 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z',
         ];
+        $nav[] = [
+            'label' => 'Rules',
+            'route' => 'rules.page',
+            'icon'  => 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065zM15 12a3 3 0 11-6 0 3 3 0 016 0z',
+        ];
     }
 
     $mobileNav = array_slice($nav, 0, 5);
@@ -428,6 +433,7 @@
                 if (k === 'adhoc_assigned')         return '/extras';
                 if (k === 'payment_ready')          return '/payments-page';
                 if (k === 'task_ready_to_close')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
+                if (k === 'project_hold_expired')  return '/crm';
                 // Security pings (password reset by admin, user-delete
                 // cleanup notice) land on the bell only — no action page
                 // because there's nothing for the recipient to do beyond
@@ -462,6 +468,7 @@
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'Approved' : 'Rejected',
                     payment_ready:         'Payment',
                     task_ready_to_close:   'Ready',
+                    project_hold_expired:  'Hold',
                     password_reset:        'Security',
                     user_deleted:          'Cleanup',
                 }[k] || 'Note';
@@ -478,6 +485,7 @@
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700',
                     payment_ready:         'bg-teal-100 text-teal-700',
                     task_ready_to_close:   'bg-violet-100 text-violet-700',
+                    project_hold_expired:  'bg-amber-100 text-amber-700',
                     password_reset:        'bg-rose-100 text-rose-700',
                     user_deleted:          'bg-slate-100 text-slate-700',
                 }[k] || 'bg-slate-100 text-slate-600';
@@ -494,6 +502,7 @@
                     case_request_decided:  (n.data && n.data.status === 'approved') ? 'bg-emerald-500' : 'bg-rose-500',
                     payment_ready:         'bg-teal-500',
                     task_ready_to_close:   'bg-violet-500',
+                    project_hold_expired:  'bg-amber-500',
                     password_reset:        'bg-rose-500',
                     user_deleted:          'bg-slate-500',
                 }[k] || 'bg-indigo-500';

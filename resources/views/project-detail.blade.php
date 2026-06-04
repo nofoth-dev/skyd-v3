@@ -4,6 +4,7 @@
     use App\Models\User;
     use App\Models\WorkflowTemplate;
     use App\Services\FactorCalculator;
+    use App\Services\TaskScheduler;
 
     $me = auth()->user();
     $canEditCaseDirectly = $me?->hasRole('admin', 'pm');
@@ -25,6 +26,7 @@
     // and employee factor to derive the live Actual h. Sidesteps a per-row
     // PHP→JS recompute on every save.
     $factor = app(FactorCalculator::class);
+    $scheduler = app(TaskScheduler::class);
     $lodAreaFactor = $factor->lodFactor($project->lod ?? config('factors.lod.baseline'))
                    * $factor->areaFactor($project->area ?? config('factors.area.baseline'));
 
@@ -44,7 +46,7 @@
     $taskRows = ($workflow?->tasks ?? collect())
         ->sortBy([['order','asc'], ['id','asc']])
         ->values()
-        ->map(function ($t) {
+        ->map(function ($t) use ($factor, $scheduler, $project) {
             $pending = $t->caseRequests->firstWhere('status', 'pending');
             return [
                 'id'                     => $t->id,
@@ -61,11 +63,22 @@
                 'assigned_to'            => $t->assigned_to !== null ? (string) $t->assigned_to : '',
                 'assignee_name'          => $t->assignee?->name,
                 'assigned_date'          => optional($t->assigned_date)->format('Y-m-d'),
-                'expected_hours'         => $t->expected_hours,
+                // Cast off the decimal:2 string ("2.00") so the cell shows a
+                // clean "2h" instead of "2.00". Keeps real fractions (2.5).
+                'expected_hours'         => $t->expected_hours === null ? null : (float) $t->expected_hours,
                 'employee_hours_factor'  => (float) ($t->employee_hours_factor ?? 1),
+                // Actual h base: TSR real-effort hours (null → fall back to K).
+                // client_factor = case × priority, applied on top of that base.
+                'actual_base'            => ($ah = (float) ($t->tsr?->actual_hours ?? 0)) > 0 ? $ah : null,
+                'client_factor'          => round($factor->caseFactor($t->case ?? 'Normal') * $factor->priorityFactor($project->priority ?? 'standard'), 4),
                 'client_expected_finish' => optional($t->client_expected_finish)->format('Y-m-d H:i'),
                 'actual_expected_finish' => optional($t->actual_expected_finish)->format('Y-m-d H:i'),
                 'delay_working_days'     => $t->delay_working_days,
+                // R (manual override) + T (delay-to-task ratio) so the page
+                // mirrors the sheet exactly. T is server-computed on first load
+                // and recomputed client-side after a save (it isn't persisted).
+                'manual_override_finish' => optional($t->manual_override_finish)->format('Y-m-d H:i'),
+                'delay_to_task_ratio'    => $scheduler->delayToTaskRatio($t),
                 'prerequisites'          => $t->prerequisites->map(fn ($p) => ['id' => $p->id, 'name' => $p->name])->values()->all(),
                 'subtasks'               => $t->subtasks->map(fn ($s) => [
                     'id'              => $s->id,
@@ -77,7 +90,7 @@
                     'assignee_name'   => $s->assignee?->name,
                     'tsr_id'          => $s->tsr_id !== null ? (string) $s->tsr_id : '',
                     'tsr_name'        => $s->tsr?->name,
-                    'expected_hours'  => $s->expected_hours,
+                    'expected_hours'  => $s->expected_hours === null ? null : (float) $s->expected_hours,
                 ])->values()->all(),
             ];
         });
@@ -161,13 +174,22 @@
         <span class="px-2 py-0.5 rounded-full uppercase tracking-wide
             @class([
                 'bg-sky-100 text-sky-700'         => $project->status === 'in_progress',
-                'bg-rose-100 text-rose-700'      => $project->status === 'issues',
+                'bg-amber-100 text-amber-700'     => $project->status === 'waiting',
                 'bg-emerald-100 text-emerald-700' => $project->status === 'done',
-                'bg-amber-100 text-amber-700'    => $project->status === 'hold',
+                'bg-yellow-100 text-yellow-700'  => $project->status === 'hold',
                 'bg-slate-200 text-slate-700'    => $project->status === 'declined',
             ])">
             {{ str_replace('_',' ', $project->status) }}
         </span>
+
+        {{-- Hold banner. When a project is paused, surface why and until when
+             right next to the status pill — its tasks are locked until then. --}}
+        @if($project->status === 'hold' && $project->hold_until)
+            <span class="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-800 text-[10px] uppercase tracking-wide ring-1 ring-yellow-200"
+                  title="{{ $project->hold_reason }}">
+                ⏸ on hold until {{ $project->hold_until->format('Y-m-d') }}
+            </span>
+        @endif
 
         {{-- Delivered-but-unpaid warning. Project marked done with a
              non-paid ledger is a real business state (waiting on the final
@@ -572,8 +594,8 @@
                                                                         : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
                                                                     :title="pendingSubsOf(phase) > 0
                                                                         ? `${pendingSubsOf(phase)} subtask(s) still open — finish them first.`
-                                                                        : 'Mark phase done'">
-                                                                <span x-show="pendingSubsOf(phase) === 0">Mark phase done</span>
+                                                                        : 'Approve phase'">
+                                                                <span x-show="pendingSubsOf(phase) === 0">Approve phase</span>
                                                                 <span x-show="pendingSubsOf(phase) > 0">
                                                                     <span x-text="pendingSubsOf(phase)"></span> subtask(s) left
                                                                 </span>
@@ -670,7 +692,8 @@
                             <th class="px-3 py-2 text-right" title="Actual hours = Client h × LOD × area × employee factor. Read-only.">Actual h</th>
                             <th class="px-3 py-2 text-left">Client expec.</th>
                             <th class="px-3 py-2 text-left">Expected</th>
-                            <th class="px-3 py-2 text-right">Delay</th>
+                            <th class="px-3 py-2 text-right" title="Delay to client: working days between P and (R || Q), shown as percentage where 1 working day = 100%.">S · Delay (client)</th>
+                            <th class="px-3 py-2 text-right" title="Delay to task: (R − Q) calendar days × workday hours ÷ K. Skipped for Client Meetings or undelivered tasks.">T · Delay (task)</th>
                             <th class="px-3 py-2 w-32"></th>
                         </tr>
                     </thead>
@@ -809,10 +832,11 @@
                                     <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
                                            x-model="row.assigned_date" @change="save(row, 'assigned_date')">
                                 </td>
-                                <td class="px-3 py-1.5 text-right">
+                                <td class="px-3 py-1.5 text-right whitespace-nowrap">
                                     <input type="number" step="0.25" min="0"
-                                           class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-20 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                           x-model="row.expected_hours" @change="save(row, 'expected_hours')">
+                                           class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-14 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                           x-model.number="row.expected_hours" @change="save(row, 'expected_hours')">
+                                    <span x-show="row.expected_hours !== null && row.expected_hours !== ''" class="text-slate-400">h</span>
                                 </td>
                                 <td class="px-3 py-1.5 text-right tabular-nums text-slate-500"
                                     :title="`K (${row.expected_hours ?? '—'}h) × LOD·area (${lodAreaFactor.toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
@@ -823,27 +847,44 @@
                                 </td>
                                 <td class="px-3 py-1.5 text-slate-500 tabular-nums" x-text="row.client_expected_finish ?? '—'"></td>
                                 <td class="px-3 py-1.5 tabular-nums" x-text="row.actual_expected_finish ?? '—'"></td>
+                                {{-- S: delay to client — formatted as % where 1 working day = 100% (mirrors the sheet). --}}
                                 <td class="px-3 py-1.5 text-right tabular-nums">
                                     <template x-if="row.delay_working_days !== null">
                                         <span class="px-2 py-0.5 rounded-full"
-                                              :class="row.delay_working_days > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'">
-                                            <span x-text="(row.delay_working_days > 0 ? '+' : '') + row.delay_working_days + 'd'"></span>
+                                              :title="(row.delay_working_days > 0 ? '+' : '') + row.delay_working_days + ' working day(s)'"
+                                              :class="row.delay_working_days > 0
+                                                        ? 'bg-rose-50 text-rose-700'
+                                                        : (row.delay_working_days < 0 ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700')">
+                                            <span x-text="formatDelayDays(row.delay_working_days)"></span>
                                         </span>
                                     </template>
                                     <span x-show="row.delay_working_days === null" class="text-slate-400">—</span>
+                                </td>
+                                {{-- T: delay to task (computed live; ratio of (R−Q) workday-hours ÷ K). --}}
+                                <td class="px-3 py-1.5 text-right tabular-nums">
+                                    <template x-if="row.delay_to_task_ratio !== null && row.delay_to_task_ratio !== undefined">
+                                        <span class="px-2 py-0.5 rounded-full"
+                                              :title="(row.delay_to_task_ratio > 0 ? '+' : '') + (row.delay_to_task_ratio * 100).toFixed(0) + '% of task length'"
+                                              :class="row.delay_to_task_ratio > 0
+                                                        ? 'bg-rose-50 text-rose-700'
+                                                        : (row.delay_to_task_ratio < 0 ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700')">
+                                            <span x-text="formatPct(row.delay_to_task_ratio)"></span>
+                                        </span>
+                                    </template>
+                                    <span x-show="row.delay_to_task_ratio === null || row.delay_to_task_ratio === undefined" class="text-slate-400">—</span>
                                 </td>
                                 <td class="px-3 py-1.5 text-right">
                                     @if($canManageWorkflowStatus)
                                         <button x-show="row.status === 'open'" @click="startTask(row)"
                                                 class="text-xs px-2 py-0.5 text-sky-600 hover:underline">Start</button>
                                         <button x-show="row.status !== 'done'" @click="completeTask(row)"
-                                                class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Done</button>
+                                                class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Approve</button>
                                     @endif
                                 </td>
                             </tr>
                         </template>
                         <tr x-show="rows.length === 0">
-                            <td colspan="12" class="py-12 text-center text-slate-400">
+                            <td colspan="15" class="py-12 text-center text-slate-400">
                                 No tasks yet — add them on the
                                 <a href="{{ route('templates.page') }}" class="text-indigo-600 hover:underline">workflow template</a>.
                             </td>
@@ -960,7 +1001,7 @@
                                         <td class="px-3 py-1.5 text-right">
                                             @if($canManageWorkflowStatus)
                                                 <button x-show="sub.status !== 'done'" @click="completeSubtask(sub)"
-                                                        class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Done</button>
+                                                        class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Approve</button>
                                             @endif
                                         </td>
                                     </tr>
@@ -1206,10 +1247,49 @@
             // shows 0 for those.
             actualHours(row) {
                 if (row.method === 'Resp') return 0;
-                const k = parseFloat(row.expected_hours ?? 0);
-                if (!(k > 0)) return null;
                 const ef = parseFloat(row.employee_hours_factor ?? 1) || 1;
-                return Math.round(k * this.lodAreaFactor * ef * 100) / 100;
+                let base;
+                if (row.actual_base != null) {
+                    // Real-effort base from the TSR × case·priority × LOD·area.
+                    base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * this.lodAreaFactor;
+                } else {
+                    // Fallback: Client h (K) × LOD·area.
+                    const k = parseFloat(row.expected_hours ?? 0);
+                    if (!(k > 0)) return null;
+                    base = k * this.lodAreaFactor;
+                }
+                if (!(base > 0)) return null;
+                return Math.round(base * ef * 100) / 100;
+            },
+
+            // S column (delay_working_days) is in *days*; rendered as % where
+            // 1 working day = 100% — same convention as the master sheet.
+            formatDelayDays(value) {
+                if (value === null || value === undefined || isNaN(value)) return '—';
+                const v    = Number(value);
+                const sign = v > 0 ? '+' : '';
+                return sign + Math.round(v * 100) + '%';
+            },
+
+            // T column ratio (delay_to_task_ratio) is a fraction of task length.
+            formatPct(value) {
+                if (value === null || value === undefined || isNaN(value)) return '—';
+                const sign = value > 0 ? '+' : '';
+                return sign + Math.round(value * 100) + '%';
+            },
+
+            // T = (R − Q) workday-hours ÷ K. Not persisted — recomputed live
+            // from the refreshed Q + R after a save (mirrors the sheet).
+            computeDelayToTask(row) {
+                if (row.method === 'Client Meeting') return null;
+                if (!row.manual_override_finish || !row.actual_expected_finish) return null;
+                const hours = parseFloat(row.expected_hours ?? 0);
+                if (!(hours > 0)) return null;
+                const r = new Date(row.manual_override_finish.replace(' ', 'T'));
+                const q = new Date(row.actual_expected_finish.replace(' ', 'T'));
+                if (isNaN(r) || isNaN(q)) return null;
+                const days = (r.getTime() - q.getTime()) / 86400000;
+                return Math.round(days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours * 10000) / 10000;
             },
 
             // ---- Tree helpers ------------------------------------------------
@@ -1383,12 +1463,16 @@
                         status:                 fresh.status,
                         employee_status:        fresh.employee_status,
                         assigned_date:          fresh.assigned_date?.slice(0,10) ?? '',
-                        expected_hours:         fresh.expected_hours,
+                        expected_hours:         fresh.expected_hours === null || fresh.expected_hours === undefined ? null : Number(fresh.expected_hours),
                         employee_hours_factor:  Number(fresh.employee_hours_factor ?? 1) || 1,
                         client_expected_finish: fresh.client_expected_finish?.replace('T',' ').slice(0,16) ?? null,
                         actual_expected_finish: fresh.actual_expected_finish?.replace('T',' ').slice(0,16) ?? null,
                         delay_working_days:     fresh.delay_working_days,
+                        manual_override_finish: fresh.manual_override_finish?.replace('T',' ').slice(0,16) ?? null,
                     });
+                    // T (delay-to-task) isn't persisted — recompute locally from
+                    // the refreshed Q + R, same as the sheet.
+                    row.delay_to_task_ratio = this.computeDelayToTask(row);
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async startTask(row) {
@@ -1402,7 +1486,7 @@
                 });
                 if (!res.ok) {
                     const body = await res.json().catch(() => ({}));
-                    toast(body.message || `Couldn't mark done (HTTP ${res.status}).`, "error");
+                    toast(body.message || `Couldn't approve (HTTP ${res.status}).`, "error");
                     return;
                 }
                 location.reload();

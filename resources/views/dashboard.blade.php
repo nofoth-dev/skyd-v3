@@ -10,7 +10,7 @@
 
     $stats = [
         'projects' => Project::count(),
-        'active'   => Project::where('status', 'in_progress')->count(),
+        'active'   => Project::whereIn('status', ['in_progress', 'waiting'])->count(),
         'clients'  => ClientModel::count(),
         'overdue'  => WorkflowTask::where('delay_working_days', '>', 0)->count(),
     ];
@@ -33,15 +33,15 @@
     $statusBreakdown = Project::query()
         ->selectRaw('status, count(*) as c')
         ->groupBy('status')->pluck('c', 'status');
-    $statuses = ['in_progress', 'issues', 'done', 'hold', 'declined'];
+    $statuses = ['in_progress', 'waiting', 'done', 'hold', 'declined'];
     $statusTotals = collect($statuses)->mapWithKeys(fn ($s) => [$s => (int) ($statusBreakdown[$s] ?? 0)]);
     $statusTotal = max($statusTotals->sum(), 1);
 
     $statusMeta = [
         'in_progress' => ['label' => 'In progress', 'color' => '#6366f1'],
-        'issues'      => ['label' => 'Issues',      'color' => '#f43f5e'],
+        'waiting'     => ['label' => 'Waiting',     'color' => '#f59e0b'],
         'done'        => ['label' => 'Done',        'color' => '#10b981'],
-        'hold'        => ['label' => 'Hold',        'color' => '#f59e0b'],
+        'hold'        => ['label' => 'Hold',        'color' => '#eab308'],
         'declined'    => ['label' => 'Declined',    'color' => '#94a3b8'],
     ];
 

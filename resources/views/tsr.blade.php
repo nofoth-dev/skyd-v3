@@ -5,11 +5,12 @@
     // Mirrors TsrController::authorizeManager — admin / PM only.
     $canManageTsrs = auth()->user()?->hasRole('admin', 'pm') ?? false;
 
-    $rows = Tsr::with(['eligibleUsers:id,name,role', 'parentTsr:id,name'])->orderBy('kind')->orderBy('name')->get()->map(fn ($t) => [
+    $rows = Tsr::with(['eligibleUsers:id,name,role', 'parentTsr:id,name'])->orderBy('order')->orderBy('name')->get()->map(fn ($t) => [
         'id'                  => $t->id,
         'name'                => $t->name,
         'method'              => $t->method,
         'kind'                => $t->kind,
+        'order'               => $t->order,
         'parent_tsr_id'       => $t->parent_tsr_id,
         'parent_tsr_name'     => $t->parentTsr?->name,
         'expect_hours'        => $t->expect_hours,
@@ -203,6 +204,7 @@
             <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
+                        <th class="px-2 py-2.5 w-8" @if($canManageTsrs) title="Drag rows to reorder" @endif></th>
                         <th class="px-3 py-2.5 text-left">Name</th>
                         <th class="px-3 py-2.5 text-left">Method</th>
                         <th class="px-3 py-2.5 text-right" title="Hours we commit to the client (must be ≥ actual h)">Client h</th>
@@ -219,9 +221,14 @@
                         <th class="px-3 py-2.5 w-12"></th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody x-init="initSortable($el, 'main')">
                     <template x-for="row in mainRows()" :key="row.id">
-                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
+                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'" :data-tsr-id="row.id">
+                            <td class="px-2 py-1.5 w-8 text-center">
+                                <span x-show="canManage" :draggable="canManage ? 'true' : 'false'" data-drag-handle
+                                      class="inline-block cursor-grab select-none text-slate-300 hover:text-slate-500 active:cursor-grabbing"
+                                      title="Drag to reorder">⠿</span>
+                            </td>
                             <td class="px-3 py-1.5">
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-600"
                                        x-model="row.name" @change="save(row, 'name')" :disabled="!canManage">
@@ -312,9 +319,21 @@
                                     </button>
                                 </template>
                             </td>
-                            <td class="px-3 py-1.5 text-right">
+                            <td class="px-3 py-1.5 text-right whitespace-nowrap">
                                 @if($canManageTsrs)
-                                <button @click="remove(row)" class="text-slate-400 hover:text-rose-600" title="Delete">
+                                {{-- Convert main → subtask. Blocked (greyed) when this TSR
+                                     already has subtask TSRs under it: subtasks can't own
+                                     subtasks (one-level hierarchy, enforced server-side too). --}}
+                                <template x-if="!hasSubtasks(row)">
+                                    <button @click="makeSubtask(row)"
+                                            class="text-[11px] text-indigo-700 hover:underline mr-2 align-middle"
+                                            title="Convert this main TSR into a subtask (you'll pick its parent next).">→ sub</button>
+                                </template>
+                                <template x-if="hasSubtasks(row)">
+                                    <span class="text-[11px] text-slate-300 mr-2 align-middle cursor-not-allowed"
+                                          :title="`Has ${subtaskCount(row)} subtask(s) — move or delete them before converting.`">→ sub</span>
+                                </template>
+                                <button @click="remove(row)" class="text-slate-400 hover:text-rose-600 align-middle" title="Delete">
                                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 7h12M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2m-7 0v12a2 2 0 002 2h4a2 2 0 002-2V7"/></svg>
                                 </button>
                                 @endif
@@ -322,7 +341,7 @@
                         </tr>
                     </template>
                     <tr x-show="mainRows().length === 0">
-                        <td colspan="10" class="py-10 text-center text-slate-400">No main TSRs yet — click <strong>+ New TSR</strong>.</td>
+                        <td colspan="11" class="py-10 text-center text-slate-400">No main TSRs yet — click <strong>+ New TSR</strong>.</td>
                     </tr>
                 </tbody>
             </table>
@@ -339,6 +358,7 @@
             <table class="w-full text-sm">
                 <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>
+                        <th class="px-2 py-2.5 w-8" @if($canManageTsrs) title="Drag rows to reorder" @endif></th>
                         <th class="px-3 py-2.5 text-left">Name</th>
                         <th class="px-3 py-2.5 text-left" title="Which main TSR this subtask sits under — method/factor come from it.">Under (main TSR)</th>
                         <th class="px-3 py-2.5 text-left">Engineers</th>
@@ -346,9 +366,14 @@
                         <th class="px-3 py-2.5 w-12"></th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody x-init="initSortable($el, 'subtask')">
                     <template x-for="row in subtaskRows()" :key="row.id">
-                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'">
+                        <tr class="border-t border-slate-100" :class="row._saving && 'opacity-60'" :data-tsr-id="row.id">
+                            <td class="px-2 py-1.5 w-8 text-center">
+                                <span x-show="canManage" :draggable="canManage ? 'true' : 'false'" data-drag-handle
+                                      class="inline-block cursor-grab select-none text-slate-300 hover:text-slate-500 active:cursor-grabbing"
+                                      title="Drag to reorder">⠿</span>
+                            </td>
                             <td class="px-3 py-1.5">
                                 <input class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-full font-medium focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-600"
                                        x-model="row.name" @change="save(row, 'name')" :disabled="!canManage">
@@ -412,7 +437,7 @@
                         </tr>
                     </template>
                     <tr x-show="subtaskRows().length === 0">
-                        <td colspan="5" class="py-10 text-center text-slate-400">No subtask TSRs yet — add one by setting <strong>Kind = Subtask</strong> when creating.</td>
+                        <td colspan="6" class="py-10 text-center text-slate-400">No subtask TSRs yet — add one by setting <strong>Kind = Subtask</strong> when creating.</td>
                     </tr>
                 </tbody>
             </table>
@@ -504,6 +529,92 @@
                 if (!baseline || baseline <= 0) return 'no baseline hours';
                 if (String(row.method ?? '').toLowerCase() === 'leave') return 'leave tasks don\'t score KPI';
                 return '';
+            },
+
+            // Convert a main TSR → subtask. Blocked when it already has subtask
+            // TSRs under it (one-level hierarchy; the server enforces it too).
+            // Leaves parent_tsr_id null so the row lands in the subtask table
+            // with the rose "pick a main TSR" prompt.
+            makeSubtask(row) {
+                if (!this.canManage) return;
+                if (this.hasSubtasks(row)) {
+                    toast(`"${row.name}" has subtasks — move or delete them before converting.`, "error");
+                    return;
+                }
+                row.kind = 'subtask';
+                this.save(row, 'kind');
+            },
+
+            // Native HTML5 drag-and-drop, one binding per <tbody>, scoped so the
+            // main and subtask tables reorder independently. Dragging starts only
+            // from the ⠿ handle so the inline cell inputs stay usable.
+            initSortable(tbody, group) {
+                if (!this.canManage) return;
+                if (tbody.__sortableBound) return;
+                tbody.__sortableBound = true;
+
+                const clearHints = () => tbody.querySelectorAll('tr')
+                    .forEach(r => r.classList.remove('ring-2', 'ring-indigo-300', 'ring-inset', 'opacity-40'));
+
+                tbody.addEventListener('dragstart', (e) => {
+                    const handle = e.target.closest('[data-drag-handle]');
+                    if (!handle) return;
+                    const tr = handle.closest('tr');
+                    if (!tr || !tbody.contains(tr)) return;
+                    tbody.__dragRowId = Number(tr.dataset.tsrId);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try { e.dataTransfer.setData('text/plain', String(tbody.__dragRowId)); } catch (_) {}
+                    tr.classList.add('opacity-40');
+                });
+                tbody.addEventListener('dragend', () => { clearHints(); tbody.__dragRowId = null; });
+                tbody.addEventListener('dragover', (e) => {
+                    if (tbody.__dragRowId == null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const tr = e.target.closest('tr');
+                    if (!tr || !tbody.contains(tr)) return;
+                    tbody.querySelectorAll('tr').forEach(r => r.classList.remove('ring-2', 'ring-indigo-300', 'ring-inset'));
+                    tr.classList.add('ring-2', 'ring-indigo-300', 'ring-inset');
+                });
+                tbody.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const tr = e.target.closest('tr');
+                    clearHints();
+                    if (!tr || !tbody.contains(tr)) return;
+                    const dropRowId = Number(tr.dataset.tsrId);
+                    const dragRowId = tbody.__dragRowId;
+                    tbody.__dragRowId = null;
+                    if (!dragRowId || dragRowId === dropRowId) return;
+                    this.handleDrop(group, dragRowId, dropRowId);
+                });
+            },
+            async handleDrop(group, dragId, dropId) {
+                // Reorder the master array in place; mainRows()/subtaskRows()
+                // filter it preserving order, so the table re-renders sorted.
+                const fromGlobal = this.rows.findIndex(r => r.id === dragId);
+                const toGlobal   = this.rows.findIndex(r => r.id === dropId);
+                if (fromGlobal < 0 || toGlobal < 0) return;
+
+                const [moved] = this.rows.splice(fromGlobal, 1);
+                const adjusted = fromGlobal < toGlobal ? toGlobal - 1 : toGlobal;
+                this.rows.splice(adjusted, 0, moved);
+
+                // Persist the new order for just this table's kind.
+                const isSub = group === 'subtask';
+                const ids = this.rows
+                    .filter(r => ((r.kind ?? 'main') === 'subtask') === isSub)
+                    .map(r => r.id);
+
+                try {
+                    const res = await fetch('/tsrs/reorder', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ ids }),
+                    });
+                    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || `HTTP ${res.status}`);
+                } catch (e) {
+                    toast('Reorder failed: ' + e.message, "error");
+                }
             },
 
             openElig(row) {

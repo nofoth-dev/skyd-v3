@@ -146,7 +146,7 @@
                                         this.saved = fresh.review_note ?? '';
                                         this.draft = this.saved;
                                         this.editing = false;
-                                    } catch (e) { toast(e.message, "error"); }
+                                    } catch (e) { toast(e.message, 'error'); }
                                     finally { this.busy = false; }
                                 },
                                 cancel() { this.draft = this.saved; this.editing = false; },
@@ -164,7 +164,7 @@
                                             throw new Error(body.message || 'failed');
                                         }
                                         this.$root.remove();
-                                    } catch (e) { toast(e.message, "error"); this.deleting = false; }
+                                    } catch (e) { toast(e.message, 'error'); this.deleting = false; }
                                 },
                              }"
                              class="px-4 py-3 hover:bg-slate-50/60 transition">

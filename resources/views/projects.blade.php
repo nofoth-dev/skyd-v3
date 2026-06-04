@@ -124,9 +124,8 @@
                                 <select x-model="draft.status"
                                         class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
                                     <option value="in_progress">In progress</option>
-                                    <option value="issues">Issues</option>
+                                    <option value="waiting">Waiting</option>
                                     <option value="done">Done</option>
-                                    <option value="hold">Hold</option>
                                     <option value="declined">Declined</option>
                                 </select>
                             </div>
@@ -316,12 +315,12 @@
                                 <td class="px-3 py-1.5">
                                     @if($canManageProjects)
                                     <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none"
-                                            x-model="row.status" @change="save(row, 'status')">
+                                            x-model="row.status" @change="onStatus(row)">
                                         <option value="in_progress">in progress</option>
-                                        <option>issues</option>
-                                        <option>done</option>
-                                        <option>declined</option>
-                                        <option>hold</option>
+                                        <option value="waiting">waiting</option>
+                                        <option value="done">done</option>
+                                        <option value="declined">declined</option>
+                                        <option value="hold">hold</option>
                                     </select>
                                     @else
                                     <span class="px-1 py-0.5 -mx-1" x-text="row.status?.replace('_',' ')"></span>
@@ -456,7 +455,7 @@
             template_id: null,
         });
         return {
-            rows: initialRows.map(r => ({ ...r, _saving: false })),
+            rows: initialRows.map(r => ({ ...r, _saving: false, _statusSnapshot: r.status })),
             clients, templates,
             adding: false,
             saving: false,
@@ -501,6 +500,7 @@
                         tasks_total:     tasks.length,
                         progress:        tasks.length ? Math.round(done / tasks.length * 100) : 0,
                         _saving: false,
+                        _statusSnapshot: fresh.status,
                     });
                     this.cancel();
                 } catch (e) {
@@ -508,6 +508,20 @@
                 } finally {
                     this.saving = false;
                 }
+            },
+
+            // Holding a project needs a reason + end date, which only the CRM
+            // hold modal collects — so on the Projects page we send the user
+            // there rather than firing a save that the backend would reject.
+            // Every other transition (including resuming a held project) saves
+            // inline.
+            onStatus(row) {
+                if (row.status === 'hold') {
+                    row.status = row._statusSnapshot;
+                    toast('To put a project on hold, use the Hold action on the CRM page — it captures a reason and end date.', 'error');
+                    return;
+                }
+                this.save(row, 'status');
             },
 
             async save(row, field) {
@@ -520,7 +534,17 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
+                    // The state-machine may rewrite status (e.g. snap a
+                    // workflow-less resume back to hold) — trust the response.
+                    if (field === 'status') {
+                        const fresh = await res.json().catch(() => null);
+                        row.status = fresh?.status ?? row[field];
+                        row._statusSnapshot = row.status;
+                    }
+                } catch (e) {
+                    toast(e.message, "error");
+                    if (field === 'status') row.status = row._statusSnapshot; // revert dropdown
+                } finally { row._saving = false; }
             },
 
             // First click on the trash icon flips the row into "armed" state

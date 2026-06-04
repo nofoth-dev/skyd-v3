@@ -25,6 +25,7 @@ class Tsr extends Model
         'method',
         'kind',
         'parent_tsr_id',
+        'order',
         'expect_hours',
         'actual_hours',
         'factor',

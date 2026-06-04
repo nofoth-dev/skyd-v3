@@ -54,6 +54,8 @@
                 'project_status'    => null,
                 'project_priority'  => null,
                 'project_address'   => null,
+                'hold_reason'       => null,
+                'hold_until'        => null,
                 'lod'               => null,
                 'area'              => null,
                 'sign_date'         => null,
@@ -84,6 +86,8 @@
                 'project_status'    => $p->status,
                 'project_priority'  => $p->priority,
                 'project_address'   => $p->address,
+                'hold_reason'       => $p->hold_reason,
+                'hold_until'        => optional($p->hold_until)->format('Y-m-d'),
                 'lod'               => $p->lod,
                 'area'              => $p->area,
                 'sign_date'         => optional($p->sign_date)->format('Y-m-d'),
@@ -235,11 +239,11 @@
                     <select x-model="projectDraft.status"
                             class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
                         <option value="in_progress">in progress</option>
-                        <option value="issues">issues</option>
+                        <option value="waiting">waiting</option>
                         <option value="done">done</option>
                         <option value="declined">declined</option>
-                        <option value="hold">hold</option>
                     </select>
+                    <span class="block text-[10px] text-slate-400 mt-1">Pause a project via <em>Hold</em> from the grid — that captures a reason and end date.</span>
                 </label>
                 <label class="block md:col-span-2">
                     <span class="block text-xs font-medium text-slate-600 mb-1">
@@ -270,6 +274,42 @@
                 </button>
             </div>
             <div x-show="error" x-text="error" class="mt-2 text-xs text-rose-600"></div>
+        </div>
+
+        {{-- Hold modal — captures the reason + end date whenever a project is
+             moved to `hold` from the grid. Cancelling reverts the dropdown to
+             the project's previous status. --}}
+        <div x-show="showHoldModal" x-cloak x-transition.opacity
+             class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+             @keydown.escape.window="cancelHold()">
+            <div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-5" @click.outside="cancelHold()">
+                <div class="mb-4">
+                    <h3 class="text-sm font-semibold tracking-tight text-slate-800">Put project on hold</h3>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        <span class="font-medium" x-text="holdTarget?.project_name"></span> —
+                        all open tasks are locked (their state is kept) until you resume it.
+                    </p>
+                </div>
+                <label class="block mb-3">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Reason <span class="text-rose-500">*</span></span>
+                    <textarea x-model="holdDraft.reason" rows="3" placeholder="e.g. Awaiting municipality response on the permit"
+                              class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 focus:outline-none transition"></textarea>
+                </label>
+                <label class="block">
+                    <span class="block text-xs font-medium text-slate-600 mb-1">Hold until <span class="text-rose-500">*</span></span>
+                    <input type="date" x-model="holdDraft.until" :min="tomorrow()"
+                           class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 focus:outline-none transition">
+                    <span class="block text-[10px] text-slate-400 mt-1">When this date passes, admins &amp; PMs are notified to resume or re-hold.</span>
+                </label>
+                <div x-show="holdError" x-text="holdError" class="mt-2 text-xs text-rose-600"></div>
+                <div class="mt-4 flex items-center gap-2 justify-end">
+                    <button @click="cancelHold()" class="text-sm text-slate-500 hover:text-slate-700 px-4 py-2">Cancel</button>
+                    <button @click="confirmHold()" :disabled="!holdDraft.reason || !holdDraft.until || holdTarget?._saving"
+                            class="text-sm font-medium text-white bg-amber-500 hover:bg-amber-600 disabled:opacity-50 rounded-lg px-4 py-2 transition">
+                        Hold project
+                    </button>
+                </div>
+            </div>
         </div>
 
         {{-- The grid --}}
@@ -372,13 +412,27 @@
                                     <td class="px-2 py-1.5 bg-sky-50/20">
                                         @if($canManageProjects)
                                         <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                                x-model="row.project_status" @change="saveProject(row, 'status', row.project_status)">
-                                            <option value="in_progress">in_progress</option>
-                                            <option>issues</option><option>done</option><option>declined</option><option>hold</option>
+                                                x-model="row.project_status" @change="onStatusChange(row)">
+                                            <option value="in_progress">in progress</option>
+                                            <option value="waiting">waiting</option>
+                                            <option value="done">done</option>
+                                            <option value="declined">declined</option>
+                                            <option value="hold">hold</option>
                                         </select>
                                         @else
                                         <span class="px-1 py-0.5 -mx-1" x-text="row.project_status?.replace('_',' ')"></span>
                                         @endif
+                                        {{-- Hold detail: reason on hover, end date inline, and an
+                                             "edit" affordance to extend / re-hold (the dropdown can't
+                                             re-fire when 'hold' is already selected). --}}
+                                        <template x-if="row.project_status === 'hold'">
+                                            <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-amber-700">
+                                                <span :title="row.hold_reason || ''">
+                                                    ⏸ <template x-if="row.hold_until">until <span x-text="row.hold_until" class="tabular-nums"></span></template>
+                                                </span>
+                                                <button @click="openHold(row)" class="underline hover:text-amber-900">edit</button>
+                                            </div>
+                                        </template>
                                     </td>
                                 </template>
                                 <template x-if="row.project_id">
@@ -505,13 +559,20 @@
     <script>
     function crmGrid(initialRows, clientOptions, templateOptions) {
         return {
-            rows: initialRows.map(r => ({ ...r, _saving: false })),
+            // _statusSnapshot tracks the last persisted status so the hold flow
+            // can revert the dropdown if the modal is cancelled.
+            rows: initialRows.map(r => ({ ...r, _saving: false, _statusSnapshot: r.project_status })),
             clientOptions,
             templateOptions,
             filter: '',
             addingClient: false,
             addingProject: false,
             error: '',
+            // Hold modal state.
+            showHoldModal: false,
+            holdTarget: null,
+            holdDraft: { reason: '', until: '' },
+            holdError: '',
             clientDraft: { name: '', email: '', phone: '' },
             // template_id is required at create time — initialized to null
             // so the Save button stays disabled until the user picks one.
@@ -553,6 +614,18 @@
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
 
+            // Re-sync a row from the project JSON the PATCH returns. The
+            // server's state-machine can override the value we sent (e.g. a
+            // workflow-less project resumed to in_progress is snapped back to
+            // hold), so the authoritative status is whatever comes back.
+            hydrateRow(row, fresh) {
+                if (!fresh) return;
+                row.project_status = fresh.status;
+                row._statusSnapshot = fresh.status;
+                row.hold_reason = fresh.hold_reason ?? null;
+                row.hold_until = fresh.hold_until ? String(fresh.hold_until).slice(0, 10) : null;
+            },
+
             async saveProject(row, field, value) {
                 if (!row.project_id) return;
                 row._saving = true;
@@ -564,7 +637,75 @@
                         body: JSON.stringify(payload),
                     });
                     if (!res.ok) throw new Error('save failed');
-                } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
+                    // A status change (incl. resume) can be rewritten server-side
+                    // and clears hold metadata — trust the returned project.
+                    if (field === 'status') this.hydrateRow(row, await res.json().catch(() => null));
+                } catch (e) {
+                    toast(e.message, "error");
+                    if (field === 'status') row.project_status = row._statusSnapshot; // revert dropdown
+                } finally { row._saving = false; }
+            },
+
+            // Min selectable hold-until date — tomorrow in Muscat time, to
+            // match the backend's `after:today` (evaluated in Asia/Muscat).
+            // Computing in UTC would let an early-morning Muscat user pick a
+            // date the server then rejects.
+            tomorrow() {
+                const d = new Date(); d.setDate(d.getDate() + 1);
+                return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Muscat' });
+            },
+
+            // Open the hold modal pre-filled — used both when the dropdown is
+            // switched to 'hold' and by the "edit" affordance on an already-
+            // held row (so a hold can be extended / re-held after it expires).
+            openHold(row) {
+                this.holdTarget = row;
+                this.holdDraft = { reason: row.hold_reason || '', until: row.hold_until || '' };
+                this.holdError = '';
+                this.showHoldModal = true;
+            },
+
+            // Status dropdown changed. Moving *to* hold pops the modal to
+            // capture reason + deadline; every other transition (including
+            // resuming a held project) saves and re-syncs from the response.
+            async onStatusChange(row) {
+                if (row.project_status === 'hold') {
+                    this.openHold(row);
+                    return;
+                }
+                await this.saveProject(row, 'status', row.project_status);
+            },
+
+            cancelHold() {
+                if (!this.showHoldModal) return;
+                // Revert the dropdown to the last persisted status.
+                if (this.holdTarget) this.holdTarget.project_status = this.holdTarget._statusSnapshot;
+                this.showHoldModal = false;
+                this.holdTarget = null;
+                this.holdError = '';
+            },
+
+            async confirmHold() {
+                const row = this.holdTarget;
+                if (!row || row._saving || !this.holdDraft.reason || !this.holdDraft.until) return;
+                this.holdError = '';
+                row._saving = true;
+                try {
+                    const res = await fetch(`/projects/${row.project_id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ status: 'hold', hold_reason: this.holdDraft.reason, hold_until: this.holdDraft.until }),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'Could not hold the project.'));
+                    }
+                    this.hydrateRow(row, await res.json().catch(() => null));
+                    this.showHoldModal = false;
+                    this.holdTarget = null;
+                } catch (e) {
+                    this.holdError = e.message;
+                } finally { row._saving = false; }
             },
 
             async createClient() {

@@ -109,6 +109,11 @@
                 'expected_hours'         => $t->expected_hours,
                 'employee_hours_factor'  => (float) ($t->employee_hours_factor ?? 1),
                 'lod_area_factor'        => round($lodAreaFactor, 4),
+                // Actual h base: the TSR's real-effort hours (null = fall back
+                // to Client h K). client_factor = case × priority, applied on
+                // top of the real-effort base. See FactorCalculator::actualHours.
+                'actual_base'            => $factor->actualBaseHours($t),
+                'client_factor'          => round($factor->clientFactor($t), 4),
                 'client_expected_finish' => optional($t->client_expected_finish)?->format('Y-m-d H:i'),
                 'actual_expected_finish' => optional($t->actual_expected_finish)?->format('Y-m-d H:i'),
                 'manual_override_finish' => optional($t->manual_override_finish)?->format('Y-m-d H:i'),
@@ -141,6 +146,13 @@
             $parent  = $s->parent;
             $project = $parent?->workflow?->project;
             $lodAreaFactor = $parent ? $factor->complexityMultiplier($parent) : 1.0;
+            // Subtask's slice of the parent's real-effort base, in the same
+            // proportion its K slice bears to the parent's K (= 1/count). Null
+            // when the parent TSR has no actual override → JS falls back to K.
+            $parentActualBase = $parent ? $factor->actualBaseHours($parent) : null;
+            $subActualBase = ($parentActualBase !== null && (float) $parent->expected_hours > 0)
+                ? round($parentActualBase * ((float) $s->expected_hours / (float) $parent->expected_hours), 4)
+                : null;
             return [
                 'id'                     => $s->id,
                 'row_key'                => 's' . $s->id,
@@ -163,6 +175,8 @@
                 'expected_hours'         => $s->expected_hours,
                 'employee_hours_factor'  => 1.0,
                 'lod_area_factor'        => round($lodAreaFactor, 4),
+                'actual_base'            => $subActualBase,
+                'client_factor'          => $parent ? round($factor->clientFactor($parent), 4) : 1.0,
                 // Subtasks share their parent's P/Q/S/T chain — they don't
                 // own those values themselves.
                 'client_expected_finish' => null,
@@ -606,7 +620,9 @@
 
                             {{-- Actual h: derived (K × LOD × area × employee factor). Read-only. --}}
                             <td class="px-2 py-1.5 text-right tabular-nums text-slate-500"
-                                :title="`K (${row.expected_hours ?? '—'}h) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
+                                :title="row.actual_base != null
+                                    ? `Actual base ${row.actual_base}h × case·priority (${(row.client_factor ?? 1).toFixed(2)}) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`
+                                    : `K (${row.expected_hours ?? '—'}h) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
                                 <template x-if="actualHours(row) !== null">
                                     <span><span x-text="actualHours(row)"></span>h</span>
                                 </template>
@@ -736,11 +752,20 @@
             // Resp-method tasks consume zero chain time (handled in TaskScheduler).
             actualHours(row) {
                 if (row.method === 'Resp') return 0;
-                const k = parseFloat(row.expected_hours ?? 0);
-                if (!(k > 0)) return null;
                 const la = parseFloat(row.lod_area_factor ?? 1) || 1;
                 const ef = parseFloat(row.employee_hours_factor ?? 1) || 1;
-                return Math.round(k * la * ef * 100) / 100;
+                let base;
+                if (row.actual_base != null) {
+                    // Real-effort base from the TSR × case·priority × LOD·area.
+                    base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * la;
+                } else {
+                    // Fallback: Client h (K) × LOD·area — tracks live K edits.
+                    const k = parseFloat(row.expected_hours ?? 0);
+                    if (!(k > 0)) return null;
+                    base = k * la;
+                }
+                if (!(base > 0)) return null;
+                return Math.round(base * ef * 100) / 100;
             },
 
             // T column ratio (delay_to_task_ratio) is a fraction of task length,

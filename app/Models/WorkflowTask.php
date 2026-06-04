@@ -30,6 +30,7 @@ class WorkflowTask extends Model
         'position',
         'order',
         'status',
+        'status_before_hold',
         'employee_status',
         'assigned_to',
         'tsr_id',
@@ -328,9 +329,26 @@ class WorkflowTask extends Model
         return ! $previous || in_array($previous->status, $settled, true);
     }
 
+    /**
+     * Is the owning project currently paused? Hold freezes the whole project,
+     * so no task may open, start, or complete while it holds — otherwise a
+     * mid-hold template re-sync (which opens newly-added tasks) or a stray
+     * "Mark done" click would defeat the pause. Lazy-loads workflow.project.
+     */
+    public function projectOnHold(): bool
+    {
+        $project = $this->workflow?->project;
+        return ($project?->status ?? null) === 'hold';
+    }
+
     public function openIfReady(): bool
     {
         if ($this->status !== 'locked') {
+            return false;
+        }
+        // A held project stays frozen — don't auto-open tasks (e.g. ones added
+        // by a template re-sync mid-hold). They open normally once resumed.
+        if ($this->projectOnHold()) {
             return false;
         }
         if (! $this->isReady()) {
@@ -514,6 +532,9 @@ class WorkflowTask extends Model
         if ($this->status !== 'open') {
             return;
         }
+        if ($this->projectOnHold()) {
+            throw new \DomainException('This project is on hold — resume it before working its tasks.');
+        }
         $this->update([
             'status' => 'in_progress',
             'started_at' => $this->started_at ?? now(),
@@ -524,6 +545,13 @@ class WorkflowTask extends Model
     {
         if ($this->status === 'done') {
             return;
+        }
+
+        // A held project is frozen: completing a task here would let the
+        // cascade advance (and could even finish the workflow → flip the
+        // project to done), orphaning the hold snapshots. Block it.
+        if ($this->projectOnHold()) {
+            throw new \DomainException('This project is on hold — resume it before completing tasks.');
         }
 
         // A phase only finishes after every subtask under it is done.

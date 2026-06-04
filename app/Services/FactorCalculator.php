@@ -63,9 +63,42 @@ class FactorCalculator
         return round($baseHours * $this->clientFactor($task), 2);
     }
 
-    public function actualHours(float $clientHours, WorkflowTask $task): float
+    /**
+     * The real-effort base for a task — the firm's estimate of the hours the
+     * work *actually* takes, independent of what the client is billed.
+     *
+     * Source is the TSR's `actual_hours` column (the "Actual h" the firm types
+     * on /tsr-page). Returns null when it isn't set, so callers fall back to
+     * the client-promised hours (historical behaviour: actual == client base).
+     *
+     * Example: a "Won design phase" TSR can be billed `expect_hours = 240`
+     * (Client h) yet really take `actual_hours = 8`; this returns 8.
+     */
+    public function actualBaseHours(WorkflowTask $task): ?float
     {
-        return round($clientHours * $this->complexityMultiplier($task), 2);
+        $real = (float) ($task->tsr?->actual_hours ?? 0);
+        return $real > 0 ? $real : null;
+    }
+
+    /**
+     * Actual effort hours — column "Actual h" / the Q-chain length — EXCLUDING
+     * the per-engineer factor, which {@see TaskScheduler} applies separately.
+     *
+     *   - TSR has actual_hours → actual_hours × (case × priority) × (LOD × area)
+     *   - otherwise (fallback) → stored client hours K × (LOD × area)
+     *
+     * The fallback is byte-for-byte the historical formula, so every TSR
+     * without a separate actual estimate — and any manual K override — behaves
+     * exactly as before. Only TSRs whose actual_hours differs from the billed
+     * hours (the "phase" TSRs) shift onto the real-effort base.
+     */
+    public function actualHours(WorkflowTask $task): float
+    {
+        $real = $this->actualBaseHours($task);
+        if ($real !== null) {
+            return round($real * $this->clientFactor($task) * $this->complexityMultiplier($task), 2);
+        }
+        return round((float) ($task->expected_hours ?? 0) * $this->complexityMultiplier($task), 2);
     }
 
     /**

@@ -42,8 +42,10 @@ class TaskScheduler
      * Start point = previous task's manual_override_finish ?? previous task's
      * actual_expected_finish ?? evaluation_start.
      * If method = 'Resp' the task consumes no time and Q = start.
-     * Uses *actual* hours (client × LOD × area) — this is where project
-     * complexity stretches real effort beyond what the client was quoted.
+     * Uses *actual* effort hours (real-effort base × case × priority × LOD ×
+     * area × employee) — the firm's true labour estimate, which can differ
+     * sharply from the client-billed hours for "phase" TSRs. See
+     * {@see FactorCalculator::actualHours()}.
      */
     public function employeeExpectedFinish(WorkflowTask $task): ?CarbonImmutable
     {
@@ -64,9 +66,10 @@ class TaskScheduler
             return $this->calendar->snap($start);
         }
 
-        $clientHours = (float) ($task->expected_hours ?? 0);
-        $hours = $clientHours
-            * $this->factor->complexityMultiplier($task)
+        // Real-effort hours: actual_hours-based when the TSR carries one, else
+        // the client-promised K (historical fallback). The per-engineer factor
+        // is layered on top here.
+        $hours = $this->factor->actualHours($task)
             * (float) ($task->employee_hours_factor ?? 1);
         if ($hours <= 0) {
             return $this->calendar->snap($start);

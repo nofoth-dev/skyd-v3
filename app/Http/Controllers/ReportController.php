@@ -418,7 +418,7 @@ class ReportController extends Controller
         return $clients->map(function ($c) use ($taskAgg) {
             $agg = $taskAgg[$c->id] ?? null;
             $projectCount  = $c->projects->count();
-            $activeProjects = $c->projects->whereIn('status', ['in_progress', 'issues'])->count();
+            $activeProjects = $c->projects->whereIn('status', ['in_progress', 'waiting'])->count();
             return [
                 'id'              => (int) $c->id,
                 'name'            => $c->name,
@@ -453,7 +453,7 @@ class ReportController extends Controller
     private function projectHealth(): Collection
     {
         $projects = Project::query()
-            ->whereIn('status', ['in_progress', 'issues', 'hold'])
+            ->whereIn('status', ['in_progress', 'waiting', 'hold'])
             ->with(['client:id,name'])
             ->get(['id', 'name', 'client_id', 'status', 'priority', 'area', 'lod']);
 
@@ -591,9 +591,9 @@ class ReportController extends Controller
         $rows = Project::query()->selectRaw('status, count(*) as c')->groupBy('status')->pluck('c', 'status');
         $meta = [
             'in_progress' => ['label' => 'In progress', 'color' => '#6366f1'],
-            'issues'      => ['label' => 'Issues',      'color' => '#f43f5e'],
+            'waiting'     => ['label' => 'Waiting',     'color' => '#f59e0b'],
             'done'        => ['label' => 'Done',        'color' => '#10b981'],
-            'hold'        => ['label' => 'Hold',        'color' => '#f59e0b'],
+            'hold'        => ['label' => 'Hold',        'color' => '#eab308'],
             'declined'    => ['label' => 'Declined',    'color' => '#94a3b8'],
         ];
         $out = [];

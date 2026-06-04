@@ -11,8 +11,8 @@
         'done'        => 'bg-emerald-100 text-emerald-700',
         'locked'      => 'bg-amber-100 text-amber-700',
         'skipped'     => 'bg-slate-100 text-slate-500',
-        'issues'      => 'bg-rose-100 text-rose-700',
-        'hold'        => 'bg-amber-100 text-amber-700',
+        'waiting'     => 'bg-amber-100 text-amber-700',
+        'hold'        => 'bg-yellow-100 text-yellow-700',
         'declined'    => 'bg-slate-200 text-slate-600',
     ];
     $priorityBadge = [

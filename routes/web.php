@@ -8,6 +8,7 @@ use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\HolidayController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\RulesController;
 use App\Http\Controllers\TsrController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PaymentController;
@@ -58,6 +59,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/holidays',             [HolidayController::class, 'store'])->name('holidays.store');
     Route::delete('/holidays/{holiday}', [HolidayController::class, 'destroy'])->name('holidays.destroy');
 
+    // Rules — admin-only editor for the four-rule factor model + KPI params.
+    // Saving overlays config/factors.php and recomputes K + reschedules every
+    // active queue so the new factors take effect across all tasks at once.
+    Route::get('/rules',   [RulesController::class, 'page'])->name('rules.page');
+    Route::patch('/rules', [RulesController::class, 'update'])->name('rules.update');
+
     // Per-employee leaves — admin + PM. Stored separately from holidays so the
     // scheduler can layer them onto a single engineer's calendar without
     // affecting anyone else's chain.
@@ -89,6 +96,7 @@ Route::middleware('auth')->group(function () {
 
     Route::apiResource('projects', ProjectController::class);
     Route::apiResource('clients',  ClientController::class);
+    Route::post('/tsrs/reorder',   [TsrController::class, 'reorder'])->name('tsrs.reorder');
     Route::apiResource('tsrs',     TsrController::class);
     Route::apiResource('ad-hoc-tasks', AdHocTaskController::class)->parameters(['ad-hoc-tasks' => 'adHocTask']);
 

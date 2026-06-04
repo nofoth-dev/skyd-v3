@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Project;
 use App\Models\WorkflowTemplate;
+use App\Services\ProjectHoldService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -50,7 +51,12 @@ class ProjectController extends Controller
             'client_id'      => ['required', 'exists:clients,id'],
             'name'           => ['required', 'string', 'max:255'],
             'description'    => ['nullable', 'string'],
-            'status'         => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            // `hold` is intentionally NOT creatable: a project is created with
+            // a mandatory template whose workflow starts immediately (tasks go
+            // live), and Workflow::saved would promote a just-created `hold`
+            // project straight back to in_progress anyway. Holding is a
+            // post-creation action (PATCH) that also locks the live tasks.
+            'status'         => ['sometimes', Rule::in(['in_progress', 'waiting', 'done', 'declined'])],
             'sign_date'      => ['nullable', 'date'],
             'start_date'     => ['nullable', 'date'],
             'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
@@ -95,13 +101,13 @@ class ProjectController extends Controller
 
         $project->refresh();
 
-        // The Project::saving state-machine snaps in_progress/done/issues
+        // The Project::saving state-machine snaps in_progress/waiting/done
         // to `hold` when no workflow exists yet — surface that as a
         // user-visible note instead of silently overriding the form.
         $notes = [];
         if ($requestedStatus
             && $requestedStatus !== $project->status
-            && in_array($requestedStatus, ['in_progress', 'done', 'issues'], true)) {
+            && in_array($requestedStatus, ['in_progress', 'waiting', 'done'], true)) {
             $notes[] = "Status set to \"{$project->status}\" — a project can't be \"{$requestedStatus}\" until it has a workflow with tasks. "
                      . ($project->workflow ? 'Start the workflow to flip it to in_progress.' : 'Apply a template or add tasks first.');
         }
@@ -124,10 +130,17 @@ class ProjectController extends Controller
     {
         $this->authorizeManager();
 
+        $wasHold = $project->status === 'hold';
+
         $data = $request->validate([
             'name'           => ['sometimes', 'string', 'max:255'],
             'description'    => ['nullable', 'string'],
-            'status'         => ['sometimes', Rule::in(['in_progress', 'issues', 'done', 'declined', 'hold'])],
+            'status'         => ['sometimes', Rule::in(['in_progress', 'waiting', 'done', 'declined', 'hold'])],
+            // Pausing a project requires a reason and a deadline so admin/PM
+            // know why it stopped and when to revisit it. Required only when
+            // the incoming status is `hold`.
+            'hold_reason'    => ['nullable', 'string', 'max:1000', 'required_if:status,hold'],
+            'hold_until'     => ['nullable', 'date', 'after:today', 'required_if:status,hold'],
             'sign_date'      => ['nullable', 'date'],
             'start_date'     => ['nullable', 'date'],
             'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
@@ -152,8 +165,47 @@ class ProjectController extends Controller
         // but they do shift the schedule chain, so the cascade still runs.
         $changedKeys = array_keys($data);
 
-        DB::transaction(function () use ($project, $data, $changedKeys) {
+        $newStatus    = $data['status'] ?? $project->status;
+        // A *deliberate* hold action means status=hold is explicitly in the
+        // payload — that covers entering hold and re-holding with a new date.
+        // We key off the explicit payload value, NOT the defaulted $newStatus,
+        // so editing an unrelated field on an already-held project doesn't
+        // count as a hold action.
+        $holdAction   = ($data['status'] ?? null) === 'hold';
+        $enteringHold = $holdAction && ! $wasHold;
+        $leavingHold  = $wasHold && array_key_exists('status', $data) && $newStatus !== 'hold';
+
+        if ($holdAction) {
+            // Reset the "expired hold already announced" flag whenever a fresh
+            // hold deadline is set, so the daily command pings again when this
+            // new window lapses. Only on a deliberate hold — not on every save
+            // to an already-held project (that would re-trigger the alert).
+            $data['hold_notified_at'] = null;
+        } else {
+            // Hold metadata only ever belongs on a held project. Strip any
+            // stray hold_reason/hold_until from a non-hold save so they can't
+            // linger on an active project (the leavingHold branch nulls the
+            // persisted values separately).
+            unset($data['hold_reason'], $data['hold_until']);
+        }
+
+        DB::transaction(function () use ($project, $data, $changedKeys, $enteringHold, $leavingHold) {
             $project->update($data);
+
+            $hold = app(ProjectHoldService::class);
+            if ($enteringHold) {
+                // Freeze the project's live tasks (state preserved for resume).
+                $hold->lockTasks($project);
+            } elseif ($leavingHold) {
+                // Resume: restore frozen tasks and wipe the hold metadata.
+                $hold->restoreTasks($project);
+                $project->update([
+                    'hold_reason'      => null,
+                    'hold_until'       => null,
+                    'hold_notified_at' => null,
+                ]);
+            }
+
             $project->recomputeAfterFactorChange($changedKeys);
         });
 

@@ -37,7 +37,30 @@ class TsrController extends Controller
     public function index(): JsonResponse
     {
         $this->authorizeReader();
-        return response()->json(Tsr::with('eligibleUsers:id,name,role')->orderBy('name')->get());
+        return response()->json(Tsr::with('eligibleUsers:id,name,role')->orderBy('order')->orderBy('name')->get());
+    }
+
+    /**
+     * Admin/PM drag-and-drop ordering of the catalog (/tsr-page). The body
+     * carries the ids in their new order; we stamp `order` = 1..N. The main
+     * and subtask tables reorder independently, each sending its own id list.
+     */
+    public function reorder(Request $request): JsonResponse
+    {
+        $this->authorizeManager();
+
+        $data = $request->validate([
+            'ids'   => ['required', 'array', 'min:1'],
+            'ids.*' => ['integer', 'exists:tsrs,id'],
+        ]);
+
+        DB::transaction(function () use ($data) {
+            foreach (array_values($data['ids']) as $i => $id) {
+                Tsr::where('id', $id)->update(['order' => $i + 1]);
+            }
+        });
+
+        return response()->json(['ok' => true, 'count' => count($data['ids'])]);
     }
 
     public function store(Request $request): JsonResponse
@@ -82,6 +105,9 @@ class TsrController extends Controller
         $userIds = $data['eligible_user_ids'] ?? [];
         unset($data['eligible_user_ids']);
 
+        // New TSRs land at the end of the catalog order.
+        $data['order'] = (int) Tsr::max('order') + 1;
+
         $tsr = Tsr::create($data);
         $tsr->eligibleUsers()->sync($userIds);
 
@@ -116,6 +142,21 @@ class TsrController extends Controller
 
         // Resolve the kind that the row will end up as (incoming or current).
         $newKind = $data['kind'] ?? $tsr->kind;
+
+        // One-level hierarchy: a main TSR that already has subtask TSRs under
+        // it can't itself become a subtask (subtasks can't own subtasks).
+        if ($newKind === 'subtask' && $tsr->kind === 'main') {
+            $childCount = Tsr::where('parent_tsr_id', $tsr->id)
+                ->where('kind', 'subtask')
+                ->count();
+            if ($childCount > 0) {
+                return response()->json([
+                    'message' => "Can't convert \"{$tsr->name}\" to a subtask — it has {$childCount} subtask"
+                        . ($childCount === 1 ? '' : 's')
+                        . ' under it. Move or delete them first.',
+                ], 422);
+            }
+        }
 
         if ($newKind === 'subtask') {
             $data['expect_hours'] = 0;

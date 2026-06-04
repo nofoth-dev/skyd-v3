@@ -200,7 +200,12 @@ class WorkflowTaskController extends Controller
         if (! $this->canManageWorkflow()) {
             throw new AuthorizationException('Only admin/PM can change the workflow status.');
         }
-        $task->start();
+
+        try {
+            $task->start();
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($task->fresh());
     }

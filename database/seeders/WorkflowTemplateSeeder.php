@@ -10,14 +10,19 @@ use Illuminate\Database\Seeder;
 class WorkflowTemplateSeeder extends Seeder
 {
     /**
-     * Templates rebuilt 2026-05-25 against the real TSR catalog. Phases run
-     * sales → architecture → structure → MEP → municipality → interior →
-     * landscape → delivery, mirroring the firm's villa flow.
+     * Templates realigned 2026-06-03 to the Q2-2026 TSR catalog (see TsrSeeder).
+     * Phases run sales → architecture → structure → MEP → municipality →
+     * interior → landscape → delivery, mirroring the firm's villa flow.
      *
      *   Golden  — fast-track architecture-only package.
      *   Diamond — architecture + structure + MEP + municipality submission.
      *   VIP     — full white-glove: Diamond plus per-room interior, landscape,
      *             shop drawings and printing/video deliverables.
+     *
+     * Task names below match the Q2-2026 catalog exactly. The previous catalog's
+     * "ARCH submission" and "Electric Coo." have no equivalent in Q2-2026 and
+     * were dropped; "Architecture Finalizing" → "ARCH Finalizing" and
+     * "SH.D (6)" → "SH.D P1".
      */
     public function run(): void
     {
@@ -30,26 +35,24 @@ class WorkflowTemplateSeeder extends Seeder
                 'tasks'       => [
                     'Client Contract Prepartion',
                     'Architecture concept',
-                    'Architecture Finalizing',
+                    'ARCH Finalizing',
                     'Munisiplity Submission',
-                    'ARCH submission',
                 ],
             ],
             [
                 'name'        => 'Diamond',
-                'description' => 'Architecture + structure + MEP coordination, finishing at architectural submission and printing.',
+                'description' => 'Architecture + structure + MEP coordination, finishing at architectural finalising and printing.',
                 'tasks'       => [
                     'Client Contract Prepartion',
                     'Visit, Arch Meeting follow up',
                     'Architecture concept',
-                    'Architecture Finalizing',
-                    'Facade / F / N.V',
+                    'ARCH Finalizing',
+                    'Facade/F/N.V',
                     'BIM',
                     'STRC. Design Coo.',
                     'Basic MEP',
-                    'MEP (Arch 2-3)',
+                    'MEP(Arch2-3)',
                     'Munisiplity Submission',
-                    'ARCH submission',
                     'ARCH Printing',
                 ],
             ],
@@ -60,31 +63,29 @@ class WorkflowTemplateSeeder extends Seeder
                     'Client Contract Prepartion',
                     'Visit, Arch Meeting follow up',
                     'Architecture concept',
-                    'Architecture Finalizing',
-                    'Facade / F / N.V',
+                    'ARCH Finalizing',
+                    'Facade/F/N.V',
                     'BIM',
                     'BIM CHECK',
                     'STRC. Design Coo.',
                     'Stuct. CHECK',
                     'Basic MEP',
-                    'Electric Coo.',
-                    'MEP (Arch 2-3)',
+                    'MEP(Arch2-3)',
                     'Munisiplity Submission',
-                    'ARCH submission',
-                    'Moodboard, Int, Meeting follow up',
-                    'Plans + MEP (Int.)',
+                    'Moodboard, Int, Meeting',
+                    'Plans+MEP(Int.)',
                     'Hall',
                     'Majlis',
                     'Master',
                     'Master Bathroom',
                     'Kitchen',
-                    'SH.D (6)',
+                    'SH.D P1',
                     'Landscape',
                     'Land SH.D',
                     'ARCH Printing',
                     'Int. Printing',
                     'Arch Vid',
-                    'Vid - Interior',
+                    'Vid-Interior',
                 ],
             ],
         ];

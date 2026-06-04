@@ -202,6 +202,49 @@ test('clientHours: result is rounded to 2 decimals', function () {
 });
 
 // ============================================================
+// actualHours — real-effort base (TSR.actual_hours) vs fallback to K
+// ============================================================
+test('actualBaseHours returns TSR.actual_hours when set, null otherwise', function () {
+    $withActual = Tsr::create(['name' => 'A', 'kind' => 'main', 'method' => 'agile', 'expect_hours' => 240, 'actual_hours' => 8, 'case' => 'Normal']);
+    $noActual   = Tsr::create(['name' => 'B', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+
+    $t1 = makeTask(task: ['tsr_id' => $withActual->id])->setRelation('tsr', $withActual);
+    $t2 = makeTask(task: ['tsr_id' => $noActual->id])->setRelation('tsr', $noActual);
+
+    expect($this->factor->actualBaseHours($t1))->toBe(8.0);
+    expect($this->factor->actualBaseHours($t2))->toBeNull();
+});
+
+test('actualHours uses TSR.actual_hours (real effort), not the billed expect_hours', function () {
+    // billed 240, real 8; LOD 300 / area 400 (neutral) / Normal / standard → 8
+    $tsr = Tsr::create(['name' => 'Arch', 'kind' => 'main', 'method' => 'agile', 'expect_hours' => 240, 'actual_hours' => 8, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'Normal'])->setRelation('tsr', $tsr);
+    expect($this->factor->actualHours($task))->toBe(8.0);
+});
+
+test('actualHours scales the real base by LOD × area', function () {
+    // 8 × LOD 400 (1.15) × area 400 (1.0) = 9.2
+    $tsr = Tsr::create(['name' => 'Arch', 'kind' => 'main', 'method' => 'agile', 'expect_hours' => 240, 'actual_hours' => 8, 'case' => 'Normal']);
+    $task = makeTask(['lod' => '400'], ['tsr_id' => $tsr->id])->setRelation('tsr', $tsr);
+    expect($this->factor->actualHours($task))->toBe(9.2);
+});
+
+test('actualHours applies case × priority to the real base', function () {
+    // 8 × edit (0.27) × standard (1.0) × neutral complexity = 2.16
+    $tsr = Tsr::create(['name' => 'Arch', 'kind' => 'main', 'method' => 'agile', 'expect_hours' => 240, 'actual_hours' => 8, 'case' => 'Normal']);
+    $task = makeTask(task: ['tsr_id' => $tsr->id, 'case' => 'edit'])->setRelation('tsr', $tsr);
+    expect($this->factor->actualHours($task))->toBe(2.16);
+});
+
+test('actualHours falls back to stored K × complexity when TSR.actual_hours is unset', function () {
+    // No actual_hours on the TSR → use the stored expected_hours (K) × LOD/area,
+    // identical to the historical formula. K=40, LOD 400 → 40 × 1.15 = 46.
+    $tsr = Tsr::create(['name' => 'B', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(['lod' => '400'], ['tsr_id' => $tsr->id, 'expected_hours' => 40])->setRelation('tsr', $tsr);
+    expect($this->factor->actualHours($task))->toBe(46.0);
+});
+
+// ============================================================
 // KPI Point — separate formula from client hours
 // ============================================================
 test('KPI: baseline 40, area 400, case Normal = 160', function () {
