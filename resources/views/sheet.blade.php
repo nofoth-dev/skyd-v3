@@ -550,84 +550,38 @@
                             <td class="px-2 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
                             <td class="px-2 py-1.5 text-right tabular-nums text-slate-500" x-text="row.area === -1 ? '—' : (row.area ?? '—')"></td>
 
-                            {{-- Case: editable for admin/PM, request-only for engineers.
-                                 Subtasks inherit case from their parent main task — show as
-                                 read-only text (the request flow lives on the parent row). --}}
+                            {{-- Case: admin/PM set it directly (Normal/edit/redesign) on both
+                                 main tasks and subtasks; engineers see it read-only. It scales
+                                 Actual h / KPI, not Client h. --}}
                             <td class="px-2 py-1.5">
-                                <template x-if="row.is_subtask">
-                                    <div class="flex items-center gap-1.5">
-                                        <span class="text-xs text-slate-500" x-text="row.case ?? '—'"></span>
-                                        <template x-if="row.pending_to_case">
-                                            <a href="{{ route('approvals.page') }}"
-                                               :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
-                                               class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
-                                                pending: <span x-text="row.pending_to_case"></span>
-                                            </a>
-                                        </template>
-                                        {{-- The assignee requests edit/redesign on just this subtask.
-                                             Hidden for rework subtasks and locked rows. --}}
-                                        <template x-if="!row.pending_to_case && !row.reworked_from_id && row.status !== 'locked' && String(row.assignee_id) === String({{ (int) $me?->id }})">
-                                            <button @click="openRequest(row, true)" class="text-[10px] text-indigo-600 hover:underline">request</button>
-                                        </template>
-                                    </div>
-                                </template>
-                                <template x-if="!row.is_subtask">
                                 @if($canEditCaseDirectly)
-                                    <div class="flex items-center gap-1.5">
-                                        <div class="relative inline-block">
-                                            <select x-model="row.case" @change="save(row, 'case')"
-                                                    x-init="$nextTick(() => { $el.value = row.case })"
-                                                    :class="{
-                                                        'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
-                                                        'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
-                                                        'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
-                                                    }"
-                                                    class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
-                                                <option>Normal</option>
-                                                <option>edit</option>
-                                                <option>redesign</option>
-                                            </select>
-                                            <svg class="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 pointer-events-none"
-                                                 :class="{
-                                                     'text-slate-500': row.case === 'Normal',
-                                                     'text-amber-600': row.case === 'edit',
-                                                     'text-rose-600':  row.case === 'redesign',
-                                                 }"
-                                                 fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                                            </svg>
-                                        </div>
-                                        <template x-if="row.pending_to_case">
-                                            <a href="{{ route('approvals.page') }}"
-                                               :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
-                                               class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
-                                                pending: <span x-text="row.pending_to_case"></span>
-                                            </a>
-                                        </template>
+                                    <div class="relative inline-block">
+                                        <select x-model="row.case" @change="applyCase(row, row.is_subtask)"
+                                                x-init="$nextTick(() => { $el.value = row.case })"
+                                                title="Pick edit/redesign to spawn a rework (the original is kept)."
+                                                :class="{
+                                                    'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
+                                                    'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
+                                                    'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
+                                                }"
+                                                class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                            <option>Normal</option>
+                                            <option>edit</option>
+                                            <option>redesign</option>
+                                        </select>
+                                        <svg class="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 pointer-events-none"
+                                             :class="{
+                                                 'text-slate-500': row.case === 'Normal',
+                                                 'text-amber-600': row.case === 'edit',
+                                                 'text-rose-600':  row.case === 'redesign',
+                                             }"
+                                             fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                                        </svg>
                                     </div>
                                 @else
-                                    <div class="flex items-center gap-1.5">
-                                        <span class="text-xs text-slate-700" x-text="row.case"></span>
-                                        <template x-if="row.pending_to_case">
-                                            <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700"
-                                                  :title="`Pending: requested ${row.pending_to_case}`">
-                                                pending: <span x-text="row.pending_to_case"></span>
-                                            </span>
-                                        </template>
-                                        {{-- Request on the phase only when it has NO subtasks; with
-                                             subtasks, edit/redesign is requested per-subtask row. --}}
-                                        <template x-if="!row.pending_to_case && !row.has_subtasks">
-                                            <button @click="openRequest(row)"
-                                                    class="text-[10px] text-indigo-600 hover:underline">
-                                                request
-                                            </button>
-                                        </template>
-                                        <template x-if="!row.pending_to_case && row.has_subtasks">
-                                            <span class="text-[10px] text-slate-400" title="This phase has subtasks — request an edit/redesign on a specific subtask row.">per subtask</span>
-                                        </template>
-                                    </div>
+                                    <span class="text-xs text-slate-700" x-text="row.case ?? '—'"></span>
                                 @endif
-                                </template>
                             </td>
 
                             {{-- J: Assigned date. Only admin/PM edit it; everyone else sees it
@@ -1057,6 +1011,29 @@
                 }
             },
 
+            // Admin/PM pick edit/redesign on the case dropdown → spawn a rework
+            // (a NEW task/subtask carrying the chosen case; original is kept).
+            async applyCase(row, isSubtask) {
+                const to = row.case;
+                if (to !== 'edit' && to !== 'redesign') return;
+                const url = isSubtask ? `/subtasks/${row.id}/rework` : `/tasks/${row.id}/rework`;
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content },
+                        body: JSON.stringify({ to_case: to }),
+                    });
+                    if (!res.ok) {
+                        const b = await res.json().catch(() => ({}));
+                        throw new Error(b.message || (b.errors ? Object.values(b.errors).flat().join(' ') : 'Rework failed'));
+                    }
+                    location.reload();
+                } catch (e) {
+                    toast(e.message, 'error');
+                    location.reload();
+                }
+            },
+
             statusTone(s) {
                 return {
                     locked:      'bg-slate-100 text-slate-500',
@@ -1104,6 +1081,9 @@
                         const body = await res.json().catch(() => ({}));
                         throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'Request failed'));
                     }
+                    // Case drives Actual h / KPI (server-computed factors) — reload
+                    // so the row reflects the recomputed values, not a stale factor.
+                    if (field === 'case') { location.reload(); return; }
                     // Subtasks share the parent's P/Q/S/T chain — no refetch.
                     if (row.is_subtask) return;
                     // Ad-hoc rows have no scheduler, but the AdHocTask

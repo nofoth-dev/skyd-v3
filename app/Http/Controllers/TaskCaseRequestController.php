@@ -116,6 +116,65 @@ class TaskCaseRequestController extends Controller
         return response()->json($req->load('task.workflow.project', 'subtask', 'requester'), 201);
     }
 
+    /**
+     * Admin/PM apply an edit/redesign DIRECTLY (no engineer request, no separate
+     * approval step) — records the change and approves it in one shot, which
+     * spawns a rework TASK (the original is preserved). {@see TaskCaseRequest::approve}.
+     */
+    public function reworkTask(Request $request, WorkflowTask $task): JsonResponse
+    {
+        $this->authorizeReviewer();
+        $data = $request->validate(['to_case' => ['required', Rule::in(['edit', 'redesign'])]]);
+
+        $req = TaskCaseRequest::create([
+            'task_id'      => $task->id,
+            'requested_by' => Auth::id(),
+            'from_case'    => $task->case ?? 'Normal',
+            'to_case'      => $data['to_case'],
+            'reason'       => 'Rework applied directly by admin/PM.',
+            'status'       => 'pending',
+        ]);
+
+        try {
+            $req->approve(Auth::user());
+        } catch (\DomainException $e) {
+            $req->delete(); // never spawned — don't leave a dangling request
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($req->fresh()->load('createdTask'), 201);
+    }
+
+    /** Same as {@see reworkTask} but spawns a rework SUBTASK. */
+    public function reworkSubtask(Request $request, Subtask $subtask): JsonResponse
+    {
+        $this->authorizeReviewer();
+
+        if ($subtask->reworked_from_id !== null) {
+            return response()->json(['message' => 'This subtask is already a rework.'], 422);
+        }
+        $data = $request->validate(['to_case' => ['required', Rule::in(['edit', 'redesign'])]]);
+
+        $req = TaskCaseRequest::create([
+            'task_id'      => $subtask->task_id,
+            'subtask_id'   => $subtask->id,
+            'requested_by' => Auth::id(),
+            'from_case'    => $subtask->case ?? 'Normal',
+            'to_case'      => $data['to_case'],
+            'reason'       => 'Rework applied directly by admin/PM.',
+            'status'       => 'pending',
+        ]);
+
+        try {
+            $req->approve(Auth::user());
+        } catch (\DomainException $e) {
+            $req->delete();
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($req->fresh()->load('createdSubtask'), 201);
+    }
+
     public function index(): JsonResponse
     {
         $this->authorizeReviewer();

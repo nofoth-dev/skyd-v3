@@ -103,6 +103,9 @@ class SubtaskController extends Controller
             'assigned_to'     => ['nullable', 'exists:users,id'],
             'tsr_id'          => ['nullable', 'exists:tsrs,id'],
             'assigned_date'   => ['nullable', 'date'],
+            // Admin/PM set the subtask's case (edit/redesign) directly — there's
+            // no engineer request flow anymore.
+            'case'            => ['sometimes', Rule::in(['Normal', 'edit', 'redesign'])],
             'employee_status' => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
         ]);
 

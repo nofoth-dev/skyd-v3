@@ -27,29 +27,35 @@ class ReworkController extends Controller
 
         $rows = TaskCaseRequest::query()
             ->where('status', 'approved')
-            ->whereNotNull('created_task_id')
+            ->where(fn ($q) => $q->whereNotNull('created_task_id')->orWhereNotNull('created_subtask_id'))
             ->with([
                 'task.workflow.project.client',
                 'task.tsr',
+                'subtask',
                 'createdTask.tsr',
                 'createdTask.assignee:id,name',
                 'createdTask.workflow.project',
+                'createdSubtask.assignee:id,name',
                 'requester:id,name',
                 'reviewer:id,name',
             ])
             ->latest('reviewed_at')
             ->get()
             ->map(function (TaskCaseRequest $r) {
-                $rework  = $r->createdTask;
-                $project = $r->task?->workflow?->project ?? $rework?->workflow?->project;
+                $isSubtask = $r->created_subtask_id !== null;
+                $rework    = $isSubtask ? $r->createdSubtask : $r->createdTask;
+                $project   = $r->task?->workflow?->project ?? $r->createdTask?->workflow?->project;
 
                 return [
                     'id'          => $r->id,
                     'project'     => $project?->name,
                     'project_id'  => $project?->id,
                     'client'      => $project?->client?->name,
-                    'original'    => $r->task?->tsr?->name ?? $r->task?->name,
+                    'original'    => $isSubtask
+                                        ? ($r->subtask?->name ?? $r->task?->name)
+                                        : ($r->task?->tsr?->name ?? $r->task?->name),
                     'rework'      => $rework?->name,
+                    'is_subtask'  => $isSubtask,
                     'from_case'   => $r->from_case,
                     'to_case'     => $r->to_case,
                     'reason'      => $r->reason,
@@ -59,7 +65,8 @@ class ReworkController extends Controller
                     'assignee'    => $rework?->assignee?->name,
                     'reviewed_at' => optional($r->reviewed_at)->format('Y-m-d H:i'),
                     'rework_k'    => $rework?->expected_hours !== null ? (float) $rework->expected_hours : null,
-                    'rework_kpi'  => $rework ? $this->factor->kpiPoint($rework) : null,
+                    // KPI lives on main tasks only; subtask reworks have none.
+                    'rework_kpi'  => (! $isSubtask && $rework) ? $this->factor->kpiPoint($rework) : null,
                 ];
             });
 

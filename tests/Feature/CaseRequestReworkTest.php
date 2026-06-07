@@ -268,3 +268,51 @@ test('a rework whose TSR has catalog subtasks lands in_progress with open subtas
         ->and($rework->subtasks)->toHaveCount(1)
         ->and($rework->subtasks->first()->status)->toBe('open');
 });
+
+// ============================================================
+// Admin/PM apply edit/redesign DIRECTLY (no request, no approval step)
+// ============================================================
+test('admin reworks a task directly via /tasks/{id}/rework → new task + shows on reworks-page', function () {
+    ['task' => $task, 'admin' => $admin] = reworkScenario();
+    $before = WorkflowTask::count();
+
+    $this->actingAs($admin)
+        ->postJson("/tasks/{$task->id}/rework", ['to_case' => 'edit'])
+        ->assertCreated();
+
+    expect(WorkflowTask::count())->toBe($before + 1);
+    $rework = WorkflowTask::where('reworked_from_id', $task->id)->first();
+    expect($rework)->not->toBeNull()
+        ->and($rework->case)->toBe('edit')
+        ->and($rework->name)->toBe('Arch (edit)')
+        // Client h unchanged by case: 100 × 1.0 (standard) = 100.
+        ->and((float) $rework->expected_hours)->toBe(100.0);
+
+    // The rework is auditable on /reworks-page.
+    $this->actingAs($admin)->get('/reworks-page')->assertOk()->assertSee('Arch (edit)');
+});
+
+test('admin reworks a subtask directly via /subtasks/{id}/rework → new subtask, full slice', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario(['status' => 'in_progress']);
+    $phase = $workflow->tasks()->first();
+    $sa = App\Models\Subtask::create(['task_id' => $phase->id, 'name' => 'Sub A', 'order' => 0, 'status' => 'open', 'assigned_to' => $engineer->id]);
+    $before = App\Models\Subtask::count();
+
+    $this->actingAs($admin)
+        ->postJson("/subtasks/{$sa->id}/rework", ['to_case' => 'redesign'])
+        ->assertCreated();
+
+    expect(App\Models\Subtask::count())->toBe($before + 1);
+    $rework = App\Models\Subtask::where('reworked_from_id', $sa->id)->first();
+    expect($rework)->not->toBeNull()
+        ->and($rework->case)->toBe('redesign')
+        // Client h (the slice) doesn't move with case.
+        ->and((float) $rework->expected_hours)->toBe((float) $sa->fresh()->expected_hours);
+});
+
+test('non-managers cannot rework directly', function () {
+    ['task' => $task, 'engineer' => $engineer] = reworkScenario();
+    $this->actingAs($engineer)
+        ->postJson("/tasks/{$task->id}/rework", ['to_case' => 'edit'])
+        ->assertForbidden();
+});

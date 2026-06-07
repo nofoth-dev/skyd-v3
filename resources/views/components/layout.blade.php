@@ -43,14 +43,8 @@
         ['label' => 'Extras',     'route' => 'extras.page',   'icon' => 'M12 4v16m-8-8h16'],
     ];
 
-    if ($isReviewer) {
-        array_splice($nav, 4, 0, [[
-            'label' => 'Approvals',
-            'route' => 'approvals.page',
-            'icon'  => 'M5 13l4 4L19 7',
-            'badge' => $pendingApprovals,
-        ]]);
-    }
+    // Approvals nav removed 2026-06-07: engineers no longer file edit/redesign
+    // requests — admin/PM apply the case change directly for the employee.
 
     // Reports surface cross-employee KPI/delay data — visible to admin/PM
     // who run delivery, and business developer who needs the sales/client

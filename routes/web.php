@@ -80,6 +80,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/users/{user}/password',      [UserController::class, 'resetPassword'])->name('users.password');
     Route::delete('/users/{user}',             [UserController::class, 'destroy'])->name('users.destroy');
 
+    // Admin/PM apply edit/redesign directly → spawn a rework (no request flow).
+    Route::post('/tasks/{task}/rework',       [TaskCaseRequestController::class, 'reworkTask'])->name('tasks.rework');
+    Route::post('/subtasks/{subtask}/rework', [TaskCaseRequestController::class, 'reworkSubtask'])->name('subtasks.rework');
+
     // Case-change request flow
     Route::post('/tasks/{task}/case-requests', [TaskCaseRequestController::class, 'store'])->name('case-requests.store');
     Route::get('/case-requests',                       [TaskCaseRequestController::class, 'index'])->name('case-requests.index');

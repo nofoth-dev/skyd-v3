@@ -763,8 +763,9 @@
                                     @if($canEditCaseDirectly)
                                         <div class="flex items-center gap-1.5">
                                             <div class="relative inline-block">
-                                                <select x-model="row.case" @change="save(row, 'case')"
+                                                <select x-model="row.case" @change="applyCase(row, false)"
                                                         x-init="$nextTick(() => { $el.value = row.case })"
+                                                        title="Pick edit/redesign to spawn a rework task (the original is kept)."
                                                         :class="{
                                                             'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
                                                             'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
@@ -793,23 +794,8 @@
                                             </template>
                                         </div>
                                     @else
-                                        <div class="flex items-center gap-1.5">
-                                            <span class="text-xs" x-text="row.case"></span>
-                                            <template x-if="row.pending_to_case">
-                                                <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">
-                                                    pending: <span x-text="row.pending_to_case"></span>
-                                                </span>
-                                            </template>
-                                            {{-- Request on the phase only when it has NO subtasks.
-                                                 With subtasks, edit/redesign is requested per-subtask
-                                                 (Subtasks tab) — you may only need to redo one. --}}
-                                            <template x-if="!row.pending_to_case && subtasksOf(row).length === 0">
-                                                <button @click="openRequest(row)" class="text-[10px] text-indigo-600 hover:underline">request</button>
-                                            </template>
-                                            <template x-if="!row.pending_to_case && subtasksOf(row).length > 0">
-                                                <span class="text-[10px] text-slate-400" title="This phase has subtasks — request an edit/redesign on a specific subtask in the Subtasks tab.">request per subtask</span>
-                                            </template>
-                                        </div>
+                                        {{-- Engineers see the case read-only — admin/PM set it. --}}
+                                        <span class="text-xs" x-text="row.case"></span>
                                     @endif
                                 </td>
                                 <td class="px-3 py-1.5">
@@ -978,6 +964,7 @@
                                 <tr>
                                     <th class="px-3 py-2 text-left w-12">#</th>
                                     <th class="px-3 py-2 text-left">Subtask</th>
+                                    <th class="px-3 py-2 text-left" title="Scope: Normal · edit · redesign. Admin/PM set it; it scales Actual h / KPI, not Client h.">Case</th>
                                     <th class="px-3 py-2 text-left">Workflow</th>
                                     <th class="px-3 py-2 text-left">My status</th>
                                     <th class="px-3 py-2 text-left">Assignee</th>
@@ -996,6 +983,24 @@
                                                 <span class="ml-1 align-middle text-[9px] uppercase tracking-wide px-1 py-0.5 rounded bg-rose-50 text-rose-600"
                                                       :title="`Rework (${sub.case}) of: ${sub.reworked_from_name}`">↻ <span x-text="sub.case"></span></span>
                                             </template>
+                                        </td>
+                                        {{-- Case: admin/PM set the subtask's scope directly (in place). --}}
+                                        <td class="px-3 py-1.5">
+                                            @if($canManageWorkflowStatus)
+                                                <select x-model="sub.case" @change="applyCase(sub, true)"
+                                                        x-init="$nextTick(() => { $el.value = sub.case })"
+                                                        title="Pick edit/redesign to spawn a rework subtask (the original is kept)."
+                                                        :class="{
+                                                            'bg-slate-100 text-slate-700 ring-slate-200': sub.case === 'Normal',
+                                                            'bg-amber-100 text-amber-700 ring-amber-200': sub.case === 'edit',
+                                                            'bg-rose-100  text-rose-700  ring-rose-200':  sub.case === 'redesign',
+                                                        }"
+                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
+                                                    <option>Normal</option><option>edit</option><option>redesign</option>
+                                                </select>
+                                            @else
+                                                <span class="text-xs" x-text="sub.case"></span>
+                                            @endif
                                         </td>
                                         <td class="px-3 py-1.5">
                                             <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="sub.status"></span>
@@ -1073,20 +1078,6 @@
                                                 <button x-show="sub.status !== 'done'" @click="completeSubtask(sub)"
                                                         class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Approve</button>
                                             @endif
-                                            {{-- Pending edit/redesign request on this subtask. --}}
-                                            <template x-if="sub.pending_to_case">
-                                                <a href="{{ route('approvals.page') }}"
-                                                   :title="`Requested ${sub.pending_to_case} — reason: ${sub.pending_reason || '(none)'}`"
-                                                   class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200">
-                                                    pending: <span x-text="sub.pending_to_case"></span>
-                                                </a>
-                                            </template>
-                                            {{-- The assignee requests edit/redesign on just this subtask.
-                                                 Hidden for rework subtasks (no rework-of-a-rework), locked
-                                                 rows, and while a request is already pending. --}}
-                                            <template x-if="!sub.pending_to_case && !sub.reworked_from_id && sub.status !== 'locked' && String(sub.assigned_to) === String({{ (int) $me?->id }})">
-                                                <button @click="openRequest(sub, true)" class="text-[10px] text-indigo-600 hover:underline">request</button>
-                                            </template>
                                         </td>
                                     </tr>
                                 </template>
@@ -1537,6 +1528,30 @@
 
             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
 
+            // Admin/PM pick edit/redesign on the case dropdown → spawn a rework
+            // (a NEW task/subtask with the chosen case; the original is kept).
+            // Normal = nothing to do.
+            async applyCase(row, isSubtask) {
+                const to = row.case;
+                if (to !== 'edit' && to !== 'redesign') return;
+                const url = isSubtask ? `/subtasks/${row.id}/rework` : `/tasks/${row.id}/rework`;
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ to_case: to }),
+                    });
+                    if (!res.ok) {
+                        const b = await res.json().catch(() => ({}));
+                        throw new Error(b.message || (b.errors ? Object.values(b.errors).flat().join(' ') : 'Rework failed'));
+                    }
+                    location.reload(); // the new rework row appears; original stays Normal
+                } catch (e) {
+                    toast(e.message, 'error');
+                    location.reload(); // re-sync the dropdown to the persisted value
+                }
+            },
+
             async save(row, field) {
                 row._saving = true;
                 try {
@@ -1568,6 +1583,9 @@
                     // T (delay-to-task) isn't persisted — recompute locally from
                     // the refreshed Q + R, same as the sheet.
                     row.delay_to_task_ratio = this.computeDelayToTask(row);
+                    // Case drives Actual h / KPI (server-computed factors) — reload
+                    // so the row shows the recomputed values, not a stale factor.
+                    if (field === 'case') location.reload();
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async startTask(row) {
@@ -1606,6 +1624,9 @@
                             : (body.message || `HTTP ${res.status}`);
                         throw new Error(detail);
                     }
+                    // Case drives Actual h / KPI (server-computed) — reload so the
+                    // row reflects the recomputed values, not a stale factor.
+                    if (field === 'case') location.reload();
                 } catch (e) {
                     toast(e.message, "error");
                     // Reload so the dropdown re-syncs to the last persisted value.
