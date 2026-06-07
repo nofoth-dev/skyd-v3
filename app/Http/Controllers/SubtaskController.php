@@ -130,7 +130,25 @@ class SubtaskController extends Controller
             'completed_at' => now(),
         ]);
 
-        return response()->json($subtask->fresh());
+        // When this was the LAST pending subtask, auto-close the parent phase:
+        // WorkflowTask::complete() stamps R (actual delivery), recomputes S/T,
+        // and cascades to open the next phase — so admin/PM don't need a
+        // separate "Mark done" click once all the real work (the subtasks) is
+        // approved. Guarded so it never fights the hold freeze or double-fires.
+        $parent        = $subtask->parent()->first();
+        $parentCompleted = false;
+        if ($parent
+            && in_array($parent->status, ['open', 'in_progress'], true)
+            && ! $parent->projectOnHold()
+            && ! $parent->subtasks()->whereIn('status', ['locked', 'open', 'in_progress'])->exists()) {
+            $parent->complete();
+            $parentCompleted = true;
+        }
+
+        return response()->json([
+            'subtask'          => $subtask->fresh(),
+            'parent_completed' => $parentCompleted,
+        ]);
     }
 
     public function destroy(Subtask $subtask): JsonResponse

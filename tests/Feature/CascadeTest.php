@@ -287,3 +287,75 @@ test('changing manual_override_finish updates S', function () {
     $s['task']->save();
     expect($s['task']->fresh()->delay_working_days)->toBeGreaterThan(0);
 });
+
+// ============================================================
+// CASE 9: completing the last subtask auto-closes the parent phase
+//          (admin/PM "approve" flow on project-detail), stamps R,
+//          and cascades to open the next phase.
+// ============================================================
+test('completing the last subtask auto-completes the parent phase, stamps R, opens next', function () {
+    $admin = User::create([
+        'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',
+        'password' => 'x', 'role' => 'admin',
+    ]);
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create([
+        'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+    ]);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr      = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+
+    // Phase task (in_progress) with two open subtasks, plus a locked next task.
+    $phase = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'case' => 'Normal',
+        'order' => 0, 'status' => 'in_progress', 'assigned_to' => $admin->id, 'assigned_date' => '2026-05-04',
+    ]);
+    $next = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'Next', 'tsr_id' => $tsr->id, 'case' => 'Normal',
+        'order' => 1, 'status' => 'locked', 'assigned_to' => $admin->id, 'assigned_date' => '2026-05-05',
+    ]);
+
+    $sa = Subtask::create(['task_id' => $phase->id, 'name' => 'sa', 'order' => 0, 'status' => 'open']);
+    $sb = Subtask::create(['task_id' => $phase->id, 'name' => 'sb', 'order' => 1, 'status' => 'open']);
+
+    // First subtask done → phase stays in_progress (sb still open), not stamped.
+    $this->actingAs($admin)->postJson("/subtasks/{$sa->id}/complete")
+        ->assertOk()->assertJson(['parent_completed' => false]);
+    expect($phase->fresh()->status)->toBe('in_progress');
+    expect($phase->fresh()->manual_override_finish)->toBeNull();
+
+    // Last subtask done → phase auto-completes.
+    $this->actingAs($admin)->postJson("/subtasks/{$sb->id}/complete")
+        ->assertOk()->assertJson(['parent_completed' => true]);
+
+    $phase->refresh();
+    expect($phase->status)->toBe('done');
+    expect($phase->manual_override_finish)->not->toBeNull(); // R auto-stamped
+    expect($next->fresh()->status)->toBe('open');            // cascade opened the next phase
+});
+
+test('completing a subtask does NOT auto-complete the phase while siblings remain', function () {
+    $admin = User::create([
+        'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',
+        'password' => 'x', 'role' => 'admin',
+    ]);
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create([
+        'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+    ]);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr      = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $phase    = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'case' => 'Normal',
+        'order' => 0, 'status' => 'in_progress', 'assigned_to' => $admin->id, 'assigned_date' => '2026-05-04',
+    ]);
+    $sa = Subtask::create(['task_id' => $phase->id, 'name' => 'sa', 'order' => 0, 'status' => 'open']);
+    Subtask::create(['task_id' => $phase->id, 'name' => 'sb', 'order' => 1, 'status' => 'open']);
+
+    $this->actingAs($admin)->postJson("/subtasks/{$sa->id}/complete")
+        ->assertOk()->assertJson(['parent_completed' => false]);
+
+    expect($phase->fresh()->status)->toBe('in_progress');
+});

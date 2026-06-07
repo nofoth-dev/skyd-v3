@@ -601,33 +601,41 @@
                                 </template>
                             </td>
 
-                            {{-- J: Assigned date. Editable for main tasks (server-side gates
-                                 by role). Subtask date is set by admin/PM via project-detail,
-                                 so the sheet renders it read-only here. --}}
+                            {{-- J: Assigned date. Only admin/PM edit it; everyone else sees it
+                                 read-only (the backend rejects non-manager edits anyway).
+                                 Subtask date is set via project-detail, read-only here too. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30">
-                                <template x-if="!row.is_subtask">
-                                    <input type="date" class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none w-32"
-                                           x-model="row.assigned_date"
-                                           @change="save(row, 'assigned_date')">
-                                </template>
-                                <template x-if="row.is_subtask">
+                                @if($canEditCaseDirectly)
+                                    <template x-if="!row.is_subtask">
+                                        <input type="date" class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none w-32"
+                                               x-model="row.assigned_date"
+                                               @change="save(row, 'assigned_date')">
+                                    </template>
+                                    <template x-if="row.is_subtask">
+                                        <span class="text-xs text-slate-500 tabular-nums" x-text="row.assigned_date ?? '—'"></span>
+                                    </template>
+                                @else
                                     <span class="text-xs text-slate-500 tabular-nums" x-text="row.assigned_date ?? '—'"></span>
-                                </template>
+                                @endif
                             </td>
 
-                            {{-- K: Expected hours. Subtasks own a slice of the parent's K and
-                                 the Subtask model re-derives that slice on every save — no point
-                                 letting it be edited inline here. --}}
+                            {{-- K: Expected hours. Only admin/PM edit it; everyone else sees it
+                                 read-only. Subtasks own a slice of the parent's K (re-derived on
+                                 every save), so they're read-only regardless. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30 text-right">
-                                <template x-if="!row.is_subtask">
-                                    <input type="number" step="0.25" min="0"
-                                           class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded text-right tabular-nums w-20 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                           x-model="row.expected_hours"
-                                           @change="save(row, 'expected_hours')">
-                                </template>
-                                <template x-if="row.is_subtask">
+                                @if($canEditCaseDirectly)
+                                    <template x-if="!row.is_subtask">
+                                        <input type="number" step="0.25" min="0"
+                                               class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded text-right tabular-nums w-20 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               x-model="row.expected_hours"
+                                               @change="save(row, 'expected_hours')">
+                                    </template>
+                                    <template x-if="row.is_subtask">
+                                        <span class="text-xs text-slate-500 tabular-nums" x-text="row.expected_hours ?? '—'"></span>
+                                    </template>
+                                @else
                                     <span class="text-xs text-slate-500 tabular-nums" x-text="row.expected_hours ?? '—'"></span>
-                                </template>
+                                @endif
                             </td>
 
                             {{-- Actual h: derived (K × LOD × area × employee factor). Read-only. --}}
@@ -667,16 +675,21 @@
                             {{-- Q: actual expected (computed) --}}
                             <td class="px-2 py-1.5 tabular-nums" x-text="row.actual_expected_finish ?? '—'"></td>
 
-                            {{-- R: manual override (editable for main tasks; subtasks share
-                                 the parent chain so they have no override of their own). --}}
+                            {{-- R: manual override (actual delivery). Admin/PM only — it also
+                                 auto-stamps when they mark the task done. Engineers see it
+                                 read-only. Subtasks share the parent chain, so no override. --}}
                             <td class="px-2 py-1.5 bg-amber-50/30">
-                                <template x-if="!row.is_subtask">
-                                    <input type="datetime-local"
-                                           class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded w-44 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                           :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
-                                           @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
-                                </template>
-                                <span x-show="row.is_subtask" class="text-xs text-slate-400">—</span>
+                                @if($canEditCaseDirectly)
+                                    <template x-if="!row.is_subtask">
+                                        <input type="datetime-local"
+                                               class="bg-transparent text-xs border-0 px-1 py-0.5 -mx-1 rounded w-44 hover:bg-white focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                               :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
+                                               @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
+                                    </template>
+                                    <span x-show="row.is_subtask" class="text-xs text-slate-400">—</span>
+                                @else
+                                    <span class="text-xs text-slate-500 tabular-nums" x-text="row.manual_override_finish ?? '—'"></span>
+                                @endif
                             </td>
 
                             {{-- S: delay to client (computed) — sheet formats this as % where 1 working day = 100%. --}}
@@ -890,7 +903,12 @@
                         },
                         body: JSON.stringify({ assignee_id: assigneeId, task_ids: taskIds }),
                     });
-                    if (!res.ok) throw new Error(await res.text());
+                    if (!res.ok) {
+                        // Surface the API's clean `message` (e.g. "Task is marked
+                        // done…") instead of dumping the raw exception/HTML body.
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'Request failed'));
+                    }
                     // Pick up the recomputed P/Q/S/T for every row in this queue.
                     await this.refreshQueue(taskIds);
                 } catch (e) {
@@ -1043,7 +1061,12 @@
                         },
                         body: JSON.stringify(payload),
                     });
-                    if (!res.ok) throw new Error(await res.text());
+                    if (!res.ok) {
+                        // Surface the API's clean `message` (e.g. "Task is marked
+                        // done…") instead of dumping the raw exception/HTML body.
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'Request failed'));
+                    }
                     // Subtasks share the parent's P/Q/S/T chain — no refetch.
                     if (row.is_subtask) return;
                     // Ad-hoc rows have no scheduler, but the AdHocTask

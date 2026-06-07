@@ -598,6 +598,11 @@ class WorkflowTask extends Model
                 'status' => 'done',
                 'started_at' => $this->started_at ?? now(),
                 'completed_at' => now(),
+                // R (actual delivery) auto-stamps the moment admin/PM approve the
+                // completion, unless they already set a manual override. S
+                // (delay-to-client) and T (delay-to-task) then compute live off it
+                // without anyone having to type R by hand.
+                'manual_override_finish' => $this->manual_override_finish ?? now(),
             ]);
 
             // Cascade open. Iterate every locked task in the workflow rather
