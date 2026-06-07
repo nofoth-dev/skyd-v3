@@ -18,6 +18,7 @@
 # Usage:
 #   ./deploy/deploy.sh                 # build + rsync + remote setup (migrate only, NO seed)
 #   ./deploy/deploy.sh --seed=ref      # + seed reference data (TSR catalog + Gold template + 1 admin)
+#   ./deploy/deploy.sh --seed=users    # + seed the staff roster (UserSeeder, password 'password')
 #   ./deploy/deploy.sh --seed=full     # + full demo seed (php artisan db:seed)
 #   ./deploy/deploy.sh --no-build      # skip the local vite build
 #   ./deploy/deploy.sh --dry-run       # rsync preview only, no remote changes
@@ -43,6 +44,7 @@ for arg in "$@"; do
         --no-build)   BUILD=0 ;;
         --dry-run)    RSYNC_EXTRA+=("--dry-run"); DRY=1 ;;
         --seed=ref)   SEED_MODE="ref" ;;
+        --seed=users) SEED_MODE="users" ;;
         --seed=full)  SEED_MODE="full" ;;
         --seed=none)  SEED_MODE="none" ;;
         --admin-email=*) ADMIN_EMAIL="${arg#*=}" ;;
@@ -173,24 +175,28 @@ case "$SEED_MODE" in
         echo "==> [remote] seeding reference data (TSR catalog + Gold template)"
         sudo -u www-data php artisan db:seed --class=TsrSeeder --force
         sudo -u www-data php artisan db:seed --class=WorkflowTemplateSeeder --force
-        # Establish a single real admin ONCE (guarded by a marker file so later
-        # re-deploys never reset the password). HOME is set to a www-data-
-        # writable dir so psysh/tinker can run headless. Values are interpolated
-        # straight into the PHP (alphanumeric only — no quoting hazard).
-        if [[ ! -f storage/.admin_seeded ]]; then
-            ADMIN_PASS="$(openssl rand -base64 18 | tr -d '/+=' | head -c 18)"
-            sudo -u www-data env HOME="$REMOTE_PATH/storage" php artisan tinker --execute="
-                \$u = \App\Models\User::firstOrNew(['email' => '${ADMIN_EMAIL}']);
-                \$u->name = \$u->name ?: 'Administrator';
-                \$u->role = 'admin';
-                \$u->password = \Illuminate\Support\Facades\Hash::make('${ADMIN_PASS}');
-                \$u->save();
+        # Create the bootstrap admin ONLY if it doesn't already exist, so later
+        # re-deploys never reset its password. Guarded by a DB-existence check
+        # (not a marker file — rsync --delete-after would wipe one under the
+        # synced tree). HOME is set writable so psysh/tinker runs headless;
+        # values are interpolated straight into the PHP (alphanumeric only).
+        ADMIN_PASS="$(openssl rand -base64 18 | tr -d '/+=' | head -c 18)"
+        sudo -u www-data env HOME=/tmp php artisan tinker --execute="
+            if (\App\Models\User::where('email', '${ADMIN_EMAIL}')->exists()) {
+                fwrite(STDERR, 'ADMIN_EXISTS|${ADMIN_EMAIL}'.PHP_EOL);
+            } else {
+                \App\Models\User::create([
+                    'name' => 'Administrator', 'email' => '${ADMIN_EMAIL}',
+                    'role' => 'admin',
+                    'password' => \Illuminate\Support\Facades\Hash::make('${ADMIN_PASS}'),
+                ]);
                 fwrite(STDERR, 'ADMIN_READY|${ADMIN_EMAIL}|${ADMIN_PASS}'.PHP_EOL);
-            " 2>&1 | grep -E "ADMIN_READY" || true
-            sudo -u www-data touch storage/.admin_seeded
-        else
-            echo "    admin already seeded (storage/.admin_seeded present) — leaving password untouched"
-        fi
+            }
+        " 2>&1 | grep -E "ADMIN_(READY|EXISTS)" || true
+        ;;
+    users)
+        echo "==> [remote] seeding staff roster (UserSeeder — password 'password')"
+        sudo -u www-data php artisan db:seed --class=UserSeeder --force
         ;;
     full)
         echo "==> [remote] full demo seed (db:seed)"
