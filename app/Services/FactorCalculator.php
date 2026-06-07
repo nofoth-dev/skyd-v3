@@ -58,9 +58,16 @@ class FactorCalculator
              * $this->areaFactor($project?->area ?? config('factors.area.baseline'));
     }
 
+    /**
+     * Client h (column K) — what the CLIENT is billed: TSR base × priority ONLY.
+     * The case factor (edit/redesign) deliberately does NOT reduce billed hours
+     * — a redo is billed the same; case only scales the engineer's Actual h and
+     * KPI. See {@see actualHoursRaw} / {@see kpiPoint}.
+     */
     public function clientHours(float $baseHours, WorkflowTask $task): float
     {
-        return round($baseHours * $this->clientFactor($task), 2);
+        $project = $task->workflow?->project;
+        return round($baseHours * $this->priorityFactor($project?->priority ?? 'standard'), 2);
     }
 
     /**
@@ -85,12 +92,12 @@ class FactorCalculator
      * the per-engineer factor, which {@see TaskScheduler} applies separately.
      *
      *   - TSR has actual_hours → actual_hours × (case × priority) × (LOD × area)
-     *   - otherwise (fallback) → stored client hours K × (LOD × area)
+     *   - otherwise (fallback) → K × case × (LOD × area)
      *
-     * The fallback is byte-for-byte the historical formula, so every TSR
-     * without a separate actual estimate — and any manual K override — behaves
-     * exactly as before. Only TSRs whose actual_hours differs from the billed
-     * hours (the "phase" TSRs) shift onto the real-effort base.
+     * Both paths carry the case factor (edit/redesign) — that's the whole point
+     * of Actual h: it reflects the reduced effort of a redo even though Client h
+     * (K) no longer does. K already folds in priority, so the fallback layers
+     * case + LOD + area on top of it.
      */
     public function actualHours(WorkflowTask $task): float
     {
@@ -111,7 +118,11 @@ class FactorCalculator
         if ($real !== null) {
             return $real * $this->clientFactor($task) * $this->complexityMultiplier($task);
         }
-        return (float) ($task->expected_hours ?? 0) * $this->complexityMultiplier($task);
+        // Fallback: K holds base × priority (no case), so re-apply the case
+        // factor here to keep Actual h responsive to edit/redesign.
+        return (float) ($task->expected_hours ?? 0)
+             * $this->caseFactor($task->case ?? 'Normal')
+             * $this->complexityMultiplier($task);
     }
 
     /**

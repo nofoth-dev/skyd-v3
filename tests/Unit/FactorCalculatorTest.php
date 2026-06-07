@@ -176,29 +176,29 @@ test('complexityMultiplier — 400 LOD × 600 area', function () {
 });
 
 // ============================================================
-// clientHours = baseHours × clientFactor
+// clientHours = baseHours × priority ONLY (case does NOT reduce Client h)
 // ============================================================
 test('clientHours: 40h baseline × Normal × standard = 40h', function () {
     $task = makeTask();
     expect($this->factor->clientHours(40, $task))->toBe(40.0);
 });
 
-test('clientHours: 40h × edit × priority = 8.64h', function () {
-    // 40 × 0.27 × 0.80 = 8.64
+test('clientHours: case (edit/redesign) does NOT reduce Client h', function () {
+    // 40 × 0.80 (priority) = 32 — the edit case is ignored for Client h.
     $task = makeTask(['priority' => 'priority'], ['case' => 'edit']);
-    expect($this->factor->clientHours(40, $task))->toBe(8.64);
+    expect($this->factor->clientHours(40, $task))->toBe(32.0);
 });
 
-test('clientHours: 100h × redesign × critical = 51.35h', function () {
-    // 100 × 0.79 × 0.65 = 51.35
+test('clientHours: 100h × critical, redesign ignored = 65h', function () {
+    // 100 × 0.65 (critical) = 65 — redesign case does not touch Client h.
     $task = makeTask(['priority' => 'critical'], ['case' => 'redesign']);
-    expect($this->factor->clientHours(100, $task))->toBe(51.35);
+    expect($this->factor->clientHours(100, $task))->toBe(65.0);
 });
 
 test('clientHours: result is rounded to 2 decimals', function () {
-    // 33 × 0.27 × 0.65 = 5.7915 → 5.79
+    // 33.33 × 0.65 = 21.6645 → 21.66
     $task = makeTask(['priority' => 'critical'], ['case' => 'edit']);
-    expect($this->factor->clientHours(33, $task))->toBe(5.79);
+    expect($this->factor->clientHours(33.33, $task))->toBe(21.66);
 });
 
 // ============================================================
@@ -237,11 +237,20 @@ test('actualHours applies case × priority to the real base', function () {
 });
 
 test('actualHours falls back to stored K × complexity when TSR.actual_hours is unset', function () {
-    // No actual_hours on the TSR → use the stored expected_hours (K) × LOD/area,
-    // identical to the historical formula. K=40, LOD 400 → 40 × 1.15 = 46.
+    // No actual_hours on the TSR → use the stored expected_hours (K) × LOD/area.
+    // Normal case (1.0): K=40, LOD 400 → 40 × 1.0 × 1.15 = 46.
     $tsr = Tsr::create(['name' => 'B', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
     $task = makeTask(['lod' => '400'], ['tsr_id' => $tsr->id, 'expected_hours' => 40])->setRelation('tsr', $tsr);
     expect($this->factor->actualHours($task))->toBe(46.0);
+});
+
+test('actualHours fallback re-applies the case factor (Client h no longer carries it)', function () {
+    // K holds base × priority only; the fallback must layer case back on so
+    // Actual h still reflects edit/redesign. K=40, edit (0.27), LOD 400 (1.15):
+    // 40 × 0.27 × 1.15 = 12.42.
+    $tsr = Tsr::create(['name' => 'B2', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    $task = makeTask(['lod' => '400'], ['tsr_id' => $tsr->id, 'expected_hours' => 40, 'case' => 'edit'])->setRelation('tsr', $tsr);
+    expect($this->factor->actualHours($task))->toBe(12.42);
 });
 
 // ============================================================

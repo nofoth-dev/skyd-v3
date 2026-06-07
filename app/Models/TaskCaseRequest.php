@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use App\Notifications\CaseRequestDecidedNotification;
-use App\Services\FactorCalculator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\DB;
@@ -134,19 +133,12 @@ class TaskCaseRequest extends Model
             $rework->employee_status       = 'to_do';
             $rework->opened_at             = now();
 
-            // For TSR-backed tasks the `creating` hook derives K from the TSR
-            // baseline × the new case × priority. Custom (TSR-less) tasks carry
-            // a hand-set K that the hook can't re-derive, so re-base the
-            // original's K by swapping the case factor — otherwise the rework
-            // would land with K = null and earn nothing.
-            //   K = base × case × priority  ⇒  base×priority = K / fromCase
-            //   rework K = (K / fromCase) × toCase
+            // Client h (K) doesn't move with case — a redo is billed the same.
+            // TSR-backed reworks get K = base × priority from the `creating`
+            // hook; TSR-less (hand-set K) tasks just carry the original's K over,
+            // otherwise the rework would land with K = null and earn nothing.
             if (! $original->tsr_id && $original->expected_hours !== null) {
-                $calc = app(FactorCalculator::class);
-                $from = $calc->caseFactor($original->case ?? 'Normal');
-                $rework->expected_hours = $from > 0
-                    ? round((float) $original->expected_hours / $from * $calc->caseFactor($this->to_case), 2)
-                    : (float) $original->expected_hours;
+                $rework->expected_hours = (float) $original->expected_hours;
             }
 
             $rework->save();
@@ -222,14 +214,10 @@ class TaskCaseRequest extends Model
                 throw new \DomainException('Request is not pending.');
             }
 
-            // Rework hours = the original slice rescaled by the case factor
-            // (edit 0.27 / redesign 0.79), so a re-do reads as smaller work.
-            $calc  = app(FactorCalculator::class);
-            $from  = $calc->caseFactor($original->case ?? 'Normal');
-            $to    = $calc->caseFactor($this->to_case);
-            $hours = ($original->expected_hours !== null && $from > 0)
-                ? round((float) $original->expected_hours / $from * $to, 2)
-                : null;
+            // Client h (the subtask's slice) doesn't move with case — the rework
+            // carries the same hours as the original. Its case (edit/redesign)
+            // scales Actual h / KPI instead, not the billed slice.
+            $hours = $original->expected_hours !== null ? (float) $original->expected_hours : null;
 
             $nextOrder = (int) Subtask::where('task_id', $original->task_id)->max('order') + 1;
 

@@ -68,7 +68,7 @@ test('creating: K is auto-computed from TSR × case × priority', function () {
     expect((float) $s['task']->expected_hours)->toBe(40.0);
 });
 
-test('creating: K honors case factor on initial save', function () {
+test('creating: case does NOT affect K (Client h = TSR × priority)', function () {
     $client = ClientModel::create(['name' => 'C']);
     $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
     $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
@@ -77,8 +77,8 @@ test('creating: K honors case factor on initial save', function () {
         'workflow_id' => $workflow->id, 'name' => 'T',
         'tsr_id' => $tsr->id, 'case' => 'edit',
     ]);
-    // 40 × 0.27 × 1.0 = 10.80
-    expect((float) $task->expected_hours)->toBe(10.80);
+    // 40 × 1.0 (standard) = 40 — the edit case does NOT reduce Client h.
+    expect((float) $task->expected_hours)->toBe(40.0);
 });
 
 test('creating: user-supplied expected_hours overrides auto-calc', function () {
@@ -95,16 +95,16 @@ test('creating: user-supplied expected_hours overrides auto-calc', function () {
 });
 
 // ============================================================
-// CASE 2: updating hook re-derives K when case changes
+// CASE 2: updating hook re-derives K when factor inputs change
 // ============================================================
-test('updating: changing case recomputes K', function () {
+test('updating: changing case does NOT change K (only Actual h / KPI move)', function () {
     $s = fullScenario();
     expect((float) $s['task']->expected_hours)->toBe(40.0);
 
     $s['task']->case = 'edit';
     $s['task']->save();
-    // 40 × 0.27 × 1.0 = 10.80
-    expect((float) $s['task']->fresh()->expected_hours)->toBe(10.80);
+    // Client h stays 40 — case no longer reduces it.
+    expect((float) $s['task']->fresh()->expected_hours)->toBe(40.0);
 });
 
 test('updating: changing tsr_id recomputes K with new baseline', function () {
@@ -220,12 +220,13 @@ test('subtask: changing parent K re-slices all children equally', function () {
     Subtask::create(['task_id' => $s['task']->id, 'name' => 'sa', 'order' => 0, 'status' => 'locked']);
     Subtask::create(['task_id' => $s['task']->id, 'name' => 'sb', 'order' => 1, 'status' => 'locked']);
 
-    $s['task']->case = 'edit';
+    // Change K directly (case no longer moves Client h) → children re-slice.
+    $s['task']->expected_hours = 80;
     $s['task']->save();
-    // K = 10.80 → each sub = 5.40
+    // K = 80 → each sub = 40
     $subs = Subtask::where('task_id', $s['task']->id)->orderBy('order')->get();
-    expect((float) $subs[0]->expected_hours)->toBe(5.40);
-    expect((float) $subs[1]->expected_hours)->toBe(5.40);
+    expect((float) $subs[0]->expected_hours)->toBe(40.0);
+    expect((float) $subs[1]->expected_hours)->toBe(40.0);
 });
 
 test('subtask: deleting one re-slices the rest', function () {

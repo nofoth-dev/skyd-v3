@@ -75,6 +75,9 @@
                 // client_factor = case × priority, applied on top of that base.
                 'actual_base'            => ($ah = (float) ($t->tsr?->actual_hours ?? 0)) > 0 ? $ah : null,
                 'client_factor'          => round($factor->caseFactor($t->case ?? 'Normal') * $factor->priorityFactor($project->priority ?? 'standard'), 4),
+                // case alone — the Actual h fallback re-applies it on top of K
+                // (K no longer carries case).
+                'case_factor'            => round($factor->caseFactor($t->case ?? 'Normal'), 4),
                 'client_expected_finish' => optional($t->client_expected_finish)->format('Y-m-d H:i'),
                 'actual_expected_finish' => optional($t->actual_expected_finish)->format('Y-m-d H:i'),
                 'delay_working_days'     => $t->delay_working_days,
@@ -84,8 +87,19 @@
                 'manual_override_finish' => optional($t->manual_override_finish)->format('Y-m-d H:i'),
                 'delay_to_task_ratio'    => $scheduler->delayToTaskRatio($t),
                 'prerequisites'          => $t->prerequisites->map(fn ($p) => ['id' => $p->id, 'name' => $p->name])->values()->all(),
-                'subtasks'               => $t->subtasks->map(function ($s) {
+                'subtasks'               => $t->subtasks->map(function ($s) use ($factor, $t, $project) {
                     $subPending = $s->caseRequests->firstWhere('status', 'pending');
+                    // Subtask Actual h reuses the same JS as main rows, so carry
+                    // the same fields: its slice of the parent's real-effort base
+                    // (or null → fallback to K × case), case alone for the
+                    // fallback, case×priority for the actual-base path, and the
+                    // parent's per-engineer factor.
+                    $parentActualBase = ($pab = (float) ($t->tsr?->actual_hours ?? 0)) > 0 ? $pab : null;
+                    $parentK          = (float) ($t->expected_hours ?? 0);
+                    $subSlice         = (float) ($s->expected_hours ?? 0);
+                    $subActualBase    = ($parentActualBase !== null && $parentK > 0)
+                        ? round($parentActualBase * ($subSlice / $parentK), 4)
+                        : null;
                     return [
                         'id'                 => $s->id,
                         'name'               => $s->name,
@@ -101,7 +115,12 @@
                         'assignee_name'      => $s->assignee?->name,
                         'tsr_id'             => $s->tsr_id !== null ? (string) $s->tsr_id : '',
                         'tsr_name'           => $s->tsr?->name,
+                        'method'             => $s->tsr?->method ?? $t->tsr?->method,
                         'expected_hours'     => $s->expected_hours === null ? null : (float) $s->expected_hours,
+                        'actual_base'        => $subActualBase,
+                        'client_factor'      => round($factor->caseFactor($s->case ?? 'Normal') * $factor->priorityFactor($project->priority ?? 'standard'), 4),
+                        'case_factor'        => round($factor->caseFactor($s->case ?? 'Normal'), 4),
+                        'employee_hours_factor' => (float) ($t->employee_hours_factor ?? 1),
                     ];
                 })->values()->all(),
             ];
@@ -962,7 +981,8 @@
                                     <th class="px-3 py-2 text-left">Workflow</th>
                                     <th class="px-3 py-2 text-left">My status</th>
                                     <th class="px-3 py-2 text-left">Assignee</th>
-                                    <th class="px-3 py-2 text-right">Hours</th>
+                                    <th class="px-3 py-2 text-right" title="Client h = the subtask's slice of the phase's billed hours (TSR × priority).">Client h</th>
+                                    <th class="px-3 py-2 text-right" title="Actual h = Client h × case × LOD × area × employee factor. Reflects edit/redesign effort.">Actual h</th>
                                     <th class="px-3 py-2 w-24"></th>
                                 </tr>
                             </thead>
@@ -1036,9 +1056,17 @@
                                                 <span class="text-slate-600" x-text="sub.assignee_name ?? '—'"></span>
                                             @endif
                                         </td>
+                                        {{-- Client h: the subtask's slice of the phase's billed hours. --}}
                                         <td class="px-3 py-1.5 text-right tabular-nums">
                                             <span x-text="sub.expected_hours ?? '—'"></span>
-                                            <span class="text-[10px] text-slate-400 ml-0.5" title="Auto-sliced from the main task's hours">auto</span>
+                                            <span class="text-[10px] text-slate-400 ml-0.5" title="Auto-sliced from the phase's Client h">auto</span>
+                                        </td>
+                                        {{-- Actual h: real effort (carries the case factor). --}}
+                                        <td class="px-3 py-1.5 text-right tabular-nums text-slate-500">
+                                            <template x-if="actualHours(sub) !== null">
+                                                <span><span x-text="actualHours(sub)"></span>h</span>
+                                            </template>
+                                            <span x-show="actualHours(sub) === null" class="text-slate-400">—</span>
                                         </td>
                                         <td class="px-3 py-1.5 text-right">
                                             @if($canManageWorkflowStatus)
@@ -1309,10 +1337,11 @@
                     // Real-effort base from the TSR × case·priority × LOD·area.
                     base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * this.lodAreaFactor;
                 } else {
-                    // Fallback: Client h (K) × LOD·area.
+                    // Fallback: K × case × LOD·area. K carries priority but not
+                    // case, so re-apply case here (matches FactorCalculator).
                     const k = parseFloat(row.expected_hours ?? 0);
                     if (!(k > 0)) return null;
-                    base = k * this.lodAreaFactor;
+                    base = k * (parseFloat(row.case_factor ?? 1) || 1) * this.lodAreaFactor;
                 }
                 if (!(base > 0)) return null;
                 return Math.round(base * ef * 100) / 100;

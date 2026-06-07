@@ -66,8 +66,9 @@ test('approving an edit request spawns a new rework task and leaves the original
         ->and($rework->assigned_to)->toBe($engineer->id)
         ->and($rework->status)->toBe('open')
         ->and($rework->name)->toBe('Arch (edit)')
-        // K = 100 × 0.27 (edit) × 1.0 (standard priority)
-        ->and((float) $rework->expected_hours)->toBe(27.0);
+        // Client h doesn't move with case: 100 × 1.0 (standard) = 100. The edit
+        // shows up in Actual h / KPI, not here.
+        ->and((float) $rework->expected_hours)->toBe(100.0);
 
     // Request is recorded + linked to the spawned task.
     expect($req->fresh()->status)->toBe('approved')
@@ -110,11 +111,12 @@ test('reworks page lists approved reworks for admin but is forbidden for enginee
     $this->actingAs($engineer)->get('/reworks-page')->assertForbidden();
 });
 
-test('rework of a TSR-less custom task carries K rebased by the case factor', function () {
+test('rework of a TSR-less custom task carries the original K over (case does not reduce it)', function () {
     ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
 
     // Hand-built custom task: no TSR, manual K. The creating hook can't derive
-    // K, so approve() must carry it over rebased by the case factor.
+    // K, so approve() carries the original's K over unchanged (case doesn't
+    // reduce Client h).
     $custom = WorkflowTask::create([
         'workflow_id' => $workflow->id, 'name' => 'Custom', 'tsr_id' => null, 'case' => 'Normal',
         'assigned_to' => $engineer->id, 'assigned_date' => '2026-05-04', 'status' => 'done',
@@ -129,8 +131,8 @@ test('rework of a TSR-less custom task carries K rebased by the case factor', fu
 
     $rework = WorkflowTask::find($req->fresh()->created_task_id);
     expect($rework->tsr_id)->toBeNull()
-        // 50 / 1.0 (Normal) × 0.27 (edit) = 13.5 — K preserved, not lost to null.
-        ->and((float) $rework->expected_hours)->toBe(13.5);
+        // K preserved as-is (50), not reduced by the edit case and not lost to null.
+        ->and((float) $rework->expected_hours)->toBe(50.0);
 });
 
 test('approving a rework on a completed project reopens the project and workflow', function () {
@@ -175,7 +177,7 @@ test('a rework of a rework is rejected', function () {
 // ============================================================
 // Subtask-level edit/redesign → spawns a rework SUBTASK
 // ============================================================
-test('approving a subtask edit spawns a rework subtask with case-scaled hours; originals untouched', function () {
+test('approving a subtask edit spawns a rework subtask (full slice; originals untouched)', function () {
     ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario(['status' => 'in_progress']);
     $phase = $workflow->tasks()->first(); // K = 100
 
@@ -204,8 +206,9 @@ test('approving a subtask edit spawns a rework subtask with case-scaled hours; o
         ->and($rework->assigned_to)->toBe($engineer->id)
         ->and($rework->status)->toBe('open')
         ->and($rework->name)->toBe('Sub A (edit)')
-        // 50 × 0.27 (edit) = 13.5 — extra re-do work, not part of the K split.
-        ->and((float) $rework->expected_hours)->toBe(13.5);
+        // Client h doesn't move with case — the rework carries the original
+        // slice (50). The edit shows in Actual h / KPI, not the billed slice.
+        ->and((float) $rework->expected_hours)->toBe(50.0);
 
     expect($req->fresh()->status)->toBe('approved')
         ->and($req->fresh()->created_subtask_id)->toBe($rework->id);
@@ -224,7 +227,8 @@ test('approving a subtask rework reopens a done phase', function () {
 
     expect($phase->fresh()->status)->toBe('in_progress');
     $rework = App\Models\Subtask::find($req->fresh()->created_subtask_id);
-    expect((float) $rework->expected_hours)->toBe(round(100 * 0.79, 2)); // 1 sub → 100h slice × redesign
+    // 1 sub → full 100h slice (case doesn't reduce Client h).
+    expect((float) $rework->expected_hours)->toBe(100.0);
 });
 
 test('engineer files a subtask edit request over HTTP; a rework subtask cannot be reworked', function () {

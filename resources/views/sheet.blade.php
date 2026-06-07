@@ -117,6 +117,8 @@
                 // top of the real-effort base. See FactorCalculator::actualHours.
                 'actual_base'            => $factor->actualBaseHours($t),
                 'client_factor'          => round($factor->clientFactor($t), 4),
+                // case alone — the Actual h fallback re-applies it on top of K.
+                'case_factor'            => round($factor->caseFactor($t->case ?? 'Normal'), 4),
                 'client_expected_finish' => optional($t->client_expected_finish)?->format('Y-m-d H:i'),
                 'actual_expected_finish' => optional($t->actual_expected_finish)?->format('Y-m-d H:i'),
                 'manual_override_finish' => optional($t->manual_override_finish)?->format('Y-m-d H:i'),
@@ -184,7 +186,11 @@
                 'employee_hours_factor'  => (float) ($parent->employee_hours_factor ?? 1),
                 'lod_area_factor'        => round($lodAreaFactor, 4),
                 'actual_base'            => $subActualBase,
-                'client_factor'          => $parent ? round($factor->clientFactor($parent), 4) : 1.0,
+                // Use the SUBTASK's own case (a rework subtask carries edit/
+                // redesign) for its Actual h — client_factor = case × priority,
+                // case_factor = case alone for the K fallback.
+                'client_factor'          => round($factor->caseFactor($s->case ?? 'Normal') * $factor->priorityFactor($project?->priority ?? 'standard'), 4),
+                'case_factor'            => round($factor->caseFactor($s->case ?? 'Normal'), 4),
                 // Subtasks share their parent's P/Q/S/T chain — they don't
                 // own those values themselves.
                 'client_expected_finish' => null,
@@ -807,10 +813,11 @@
                     // Real-effort base from the TSR × case·priority × LOD·area.
                     base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * la;
                 } else {
-                    // Fallback: Client h (K) × LOD·area — tracks live K edits.
+                    // Fallback: K × case × LOD·area. K carries priority but not
+                    // case, so re-apply case here (matches FactorCalculator).
                     const k = parseFloat(row.expected_hours ?? 0);
                     if (!(k > 0)) return null;
-                    base = k * la;
+                    base = k * (parseFloat(row.case_factor ?? 1) || 1) * la;
                 }
                 if (!(base > 0)) return null;
                 return Math.round(base * ef * 100) / 100;
