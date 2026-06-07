@@ -144,7 +144,11 @@ class Project extends Model
         if ($totals['count'] === 0) {
             return 'none';
         }
-        if ($totals['received'] >= $totals['billed'] && $totals['billed'] > 0) {
+        // 'paid' = nothing left owed. Normally received ≥ billed (billed > 0),
+        // but discounts / write-offs can net billed down to 0 (or below) after
+        // money was collected — that's fully settled too, not a perpetual
+        // 'partial'. outstanding = round(billed − received).
+        if ($totals['outstanding'] <= 0 && ($totals['received'] > 0 || $totals['billed'] > 0)) {
             return 'paid';
         }
         if ($totals['received'] > 0) {
@@ -224,6 +228,10 @@ class Project extends Model
         // when the parent's expected_hours changes here.
         if ($clientHoursChanged) {
             foreach ($tasks as $task) {
+                // Don't rewrite billed K on settled tasks — already invoiced.
+                if (in_array($task->status, ['done', 'skipped'], true)) {
+                    continue;
+                }
                 $base = (float) (optional($task->tsr)->expect_hours ?? 0);
                 if ($base > 0) {
                     $task->setRelation('workflow', $this->workflow);

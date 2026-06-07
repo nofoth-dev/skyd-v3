@@ -94,11 +94,24 @@ class FactorCalculator
      */
     public function actualHours(WorkflowTask $task): float
     {
+        return round($this->actualHoursRaw($task), 2);
+    }
+
+    /**
+     * Same as {@see actualHours} but WITHOUT the final 2-dp round, so callers
+     * that layer the per-engineer factor on top (TaskScheduler) can round ONCE
+     * over the whole product — matching the sheet / project-detail JS, which
+     * computes round(base × employee_factor). Pre-rounding here and then
+     * multiplying by the factor drifted the displayed Actual h from the hours
+     * actually fed into the Q chain whenever employee_hours_factor ≠ 1.
+     */
+    public function actualHoursRaw(WorkflowTask $task): float
+    {
         $real = $this->actualBaseHours($task);
         if ($real !== null) {
-            return round($real * $this->clientFactor($task) * $this->complexityMultiplier($task), 2);
+            return $real * $this->clientFactor($task) * $this->complexityMultiplier($task);
         }
-        return round((float) ($task->expected_hours ?? 0) * $this->complexityMultiplier($task), 2);
+        return (float) ($task->expected_hours ?? 0) * $this->complexityMultiplier($task);
     }
 
     /**

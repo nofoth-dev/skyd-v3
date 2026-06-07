@@ -1,0 +1,192 @@
+<?php
+
+use App\Models\Project;
+use App\Models\TaskCaseRequest;
+use App\Models\Tsr;
+use App\Models\User;
+use App\Models\Workflow;
+use App\Models\WorkflowTask;
+use App\Models\client as ClientModel;
+use App\Services\FactorCalculator;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+
+uses(RefreshDatabase::class);
+
+/**
+ * Scaffold: a delivered (done) Normal-case task ready for an engineer to
+ * request an edit/redesign on. Returns the moving parts for assertions.
+ */
+function reworkScenario(array $taskOverrides = []): array
+{
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create([
+        'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+    ]);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $engineer = User::create(['name' => 'Eng', 'email' => 'eng_' . uniqid() . '@x.test', 'password' => bcrypt('x'), 'role' => 'engineer']);
+    $admin    = User::create(['name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test', 'password' => bcrypt('x'), 'role' => 'admin']);
+    $tsr      = Tsr::create(['name' => 'Arch', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 100, 'factor' => 1.0, 'case' => 'Normal']);
+
+    $task = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'Arch', 'tsr_id' => $tsr->id, 'case' => 'Normal',
+        'assigned_to' => $engineer->id, 'assigned_date' => '2026-05-04', 'status' => 'done',
+        ...$taskOverrides,
+    ]);
+
+    return compact('client', 'project', 'workflow', 'engineer', 'admin', 'tsr', 'task');
+}
+
+test('approving an edit request spawns a new rework task and leaves the original untouched', function () {
+    ['task' => $task, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
+
+    $originalK      = (float) $task->expected_hours;   // 100 × 1.0 (Normal) × 1.0 (standard)
+    $originalStatus = $task->status;
+    $before         = WorkflowTask::count();
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'client revised the brief', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    // Original is NOT mutated.
+    $task->refresh();
+    expect($task->case)->toBe('Normal')
+        ->and($task->status)->toBe($originalStatus)
+        ->and((float) $task->expected_hours)->toBe($originalK);
+
+    // A brand-new rework task exists.
+    expect(WorkflowTask::count())->toBe($before + 1);
+
+    $rework = WorkflowTask::find($req->fresh()->created_task_id);
+    expect($rework)->not->toBeNull()
+        ->and($rework->case)->toBe('edit')
+        ->and($rework->reworked_from_id)->toBe($task->id)
+        ->and($rework->assigned_to)->toBe($engineer->id)
+        ->and($rework->status)->toBe('open')
+        ->and($rework->name)->toBe('Arch (edit)')
+        // K = 100 × 0.27 (edit) × 1.0 (standard priority)
+        ->and((float) $rework->expected_hours)->toBe(27.0);
+
+    // Request is recorded + linked to the spawned task.
+    expect($req->fresh()->status)->toBe('approved')
+        ->and($req->fresh()->created_task_id)->toBe($rework->id);
+});
+
+test('rework KPI is added on top of the original (both count)', function () {
+    ['task' => $task, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
+    $f = app(FactorCalculator::class);
+
+    $originalKpi = $f->kpiPoint($task);   // baseline 100 × 4 × area(1) × factor(1) × Normal(1) = 400
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'redesign', 'reason' => 'scope grew', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+    $task->refresh();
+
+    $rework = WorkflowTask::find($req->fresh()->created_task_id);
+
+    // Original KPI untouched; rework adds its own (baseline × redesign case 0.79).
+    expect($f->kpiPoint($task))->toBe($originalKpi)
+        ->and($f->kpiPoint($rework))->toBe(round($originalKpi * 0.79, 2));
+});
+
+test('reworks page lists approved reworks for admin but is forbidden for engineers', function () {
+    ['task' => $task, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'minor tweak', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    $this->actingAs($admin)->get('/reworks-page')
+        ->assertOk()
+        ->assertSee('Arch (edit)');
+
+    $this->actingAs($engineer)->get('/reworks-page')->assertForbidden();
+});
+
+test('rework of a TSR-less custom task carries K rebased by the case factor', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
+
+    // Hand-built custom task: no TSR, manual K. The creating hook can't derive
+    // K, so approve() must carry it over rebased by the case factor.
+    $custom = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'Custom', 'tsr_id' => null, 'case' => 'Normal',
+        'assigned_to' => $engineer->id, 'assigned_date' => '2026-05-04', 'status' => 'done',
+        'expected_hours' => 50,
+    ]);
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $custom->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'small tweak', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    $rework = WorkflowTask::find($req->fresh()->created_task_id);
+    expect($rework->tsr_id)->toBeNull()
+        // 50 / 1.0 (Normal) × 0.27 (edit) = 13.5 — K preserved, not lost to null.
+        ->and((float) $rework->expected_hours)->toBe(13.5);
+});
+
+test('approving a rework on a completed project reopens the project and workflow', function () {
+    ['project' => $project, 'workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin, 'tsr' => $tsr]
+        = reworkScenario(['status' => 'open']);
+    $task = $workflow->tasks()->first();
+
+    // Drive the natural lifecycle to completed/done.
+    $task->complete();
+    expect($workflow->fresh()->status)->toBe('completed')
+        ->and($project->fresh()->status)->toBe('done');
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'redesign', 'reason' => 'client reopened scope', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    // Active rework now exists → both reopened so it shows on active boards/KPIs.
+    expect($workflow->fresh()->status)->toBe('in_progress')
+        ->and($project->fresh()->status)->toBe('in_progress');
+});
+
+test('a rework of a rework is rejected', function () {
+    ['task' => $task, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario();
+
+    $first = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'first pass', 'status' => 'pending',
+    ]);
+    $first->approve($admin);
+    $rework = WorkflowTask::find($first->fresh()->created_task_id);
+
+    $second = TaskCaseRequest::create([
+        'task_id' => $rework->id, 'requested_by' => $engineer->id,
+        'from_case' => 'edit', 'to_case' => 'redesign', 'reason' => 'again', 'status' => 'pending',
+    ]);
+
+    expect(fn () => $second->approve($admin))->toThrow(DomainException::class);
+});
+
+test('a rework whose TSR has catalog subtasks lands in_progress with open subtasks', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin, 'tsr' => $tsr] = reworkScenario();
+
+    // Register a subtask-kind TSR under the main one so the rework materialises a subtask.
+    Tsr::create(['name' => 'Sub A', 'kind' => 'subtask', 'parent_tsr_id' => $tsr->id, 'method' => 'waterfall', 'expect_hours' => 10, 'case' => 'Normal']);
+
+    $task = $workflow->tasks()->where('tsr_id', $tsr->id)->first();
+    $req = TaskCaseRequest::create([
+        'task_id' => $task->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'redo with subtasks', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    $rework = WorkflowTask::with('subtasks')->find($req->fresh()->created_task_id);
+    expect($rework->status)->toBe('in_progress')
+        ->and($rework->subtasks)->toHaveCount(1)
+        ->and($rework->subtasks->first()->status)->toBe('open');
+});

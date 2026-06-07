@@ -25,6 +25,7 @@ class WorkflowTask extends Model
 {
     protected $fillable = [
         'workflow_id',
+        'reworked_from_id',
         'name',
         'description',
         'position',
@@ -112,11 +113,12 @@ class WorkflowTask extends Model
             $userOverrideHours   = $task->isDirty('expected_hours');
 
             if ($factorInputsChanged && ! $userOverrideHours && $task->tsr_id) {
+                // Recompute unconditionally — including base 0. Re-pointing a
+                // task to a zero-hour TSR must set K = 0, not leave the previous
+                // TSR's K stale (the client would keep being billed the old hours).
                 $base = (float) (optional(Tsr::find($task->tsr_id))->expect_hours ?? 0);
-                if ($base > 0) {
-                    $task->setRelation('workflow', $task->workflow()->with('project.client')->first());
-                    $task->expected_hours = app(FactorCalculator::class)->clientHours($base, $task);
-                }
+                $task->setRelation('workflow', $task->workflow()->with('project.client')->first());
+                $task->expected_hours = app(FactorCalculator::class)->clientHours($base, $task);
             }
         });
 
@@ -243,6 +245,15 @@ class WorkflowTask extends Model
                 $scheduler->recomputeAssigneeQueue($task->assigned_to);
             }
         });
+
+        // Spawned reworks are meaningless without their origin. Deleting an
+        // original task would otherwise SET NULL its reworks' reworked_from_id
+        // (the FK rule), leaving live, still-assigned orphan tasks with no
+        // lineage — so cascade the cleanup here. (Chains are blocked, so a
+        // rework never has its own reworks.)
+        static::deleting(function (WorkflowTask $task) {
+            $task->reworks()->each(fn (WorkflowTask $rework) => $rework->delete());
+        });
     }
 
     public function workflow(): BelongsTo
@@ -253,6 +264,23 @@ class WorkflowTask extends Model
     public function subtasks(): HasMany
     {
         return $this->hasMany(Subtask::class, 'task_id')->orderBy('order');
+    }
+
+    /**
+     * The original task this row is a rework of. Set when an edit/redesign
+     * case-change request is approved — the approval spawns a NEW task rather
+     * than mutating the original, so the engineer earns separate KPI for the
+     * re-do. Null for ordinary (non-rework) tasks.
+     */
+    public function reworkedFrom(): BelongsTo
+    {
+        return $this->belongsTo(WorkflowTask::class, 'reworked_from_id');
+    }
+
+    /** Rework tasks spawned off this one (inverse of {@see reworkedFrom}). */
+    public function reworks(): HasMany
+    {
+        return $this->hasMany(WorkflowTask::class, 'reworked_from_id');
     }
 
     public function assignee(): BelongsTo

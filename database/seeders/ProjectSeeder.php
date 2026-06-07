@@ -9,12 +9,13 @@ use Illuminate\Database\Seeder;
 class ProjectSeeder extends Seeder
 {
     /**
-     * Three demo projects, one per workflow template tier so all three
-     * (Golden / Diamond / VIP) get exercised by the seeded data:
+     * Three demo projects, all running the firm's single "Gold" workflow
+     * template but at different complexity so the factor math (area / lod /
+     * priority) gets exercised across the seeded data:
      *
-     *   - Acme Studio Loft       → Golden  · standard · area 400
-     *   - Nile Townhouse         → Diamond · priority · area 600
-     *   - Sahara Family Compound → VIP     · critical · area 800
+     *   - Acme Studio Loft       → Gold · standard · area 400
+     *   - Nile Townhouse         → Gold · priority · area 600
+     *   - Sahara Family Compound → Gold · critical · area 800
      *
      * Plus one consultancy project with area=-1 (the "area doesn't apply"
      * sentinel) used by the KPI short-circuit branch in SeederTest. It

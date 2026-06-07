@@ -87,30 +87,31 @@ test('P is null when assigned_date is missing', function () {
 // ============================================================
 // Column Q (engineer-actual finish, chained)
 // ============================================================
-test('Q first task in queue starts from evaluation_start config', function () {
-    // First task: evaluation_start is 2026-05-01 09:00 (a Friday — weekend).
-    // snap pushes that to Sun 2026-05-03 09:00, then +8h = Sun 17:00.
+test('Q first task starts from max(evaluation_start, assigned_date)', function () {
+    // assigned_date 2026-05-04 (Mon) is after evaluation_start (2026-05-01), so
+    // Q is floored at the assigned date — Q never precedes the hand-over.
+    // Mon 09:00 + 8h = Mon 17:00.
     $task = scheduledTask();
-    expect($task->actual_expected_finish?->toDateTimeString())->toBe('2026-05-03 17:00:00');
+    expect($task->actual_expected_finish?->toDateTimeString())->toBe('2026-05-04 17:00:00');
 });
 
-test('Q second task in queue chains from previous task Q', function () {
+test('Q second task in queue chains from later of previous Q and its assigned date', function () {
     $t1 = scheduledTask();
-    // Second task for the same assignee — queue chains.
+    // Second task for the same assignee — queue chains, but its own assigned
+    // date (Tue 2026-05-05) is later than t1's finish (Mon 17:00), so it floors
+    // to Tue 09:00 + 8h = Tue 17:00.
     $t2 = scheduledTask([
         'assigned_to'   => $t1->assigned_to,
         'assigned_date' => '2026-05-05',
     ]);
-    // After save hook the queue is recomputed. t2's Q should land at
-    // t1.Q (Sun 17:00) + 8h = Mon 17:00.
     $t2->refresh();
-    expect($t2->actual_expected_finish?->toDateTimeString())->toBe('2026-05-04 17:00:00');
+    expect($t2->actual_expected_finish?->toDateTimeString())->toBe('2026-05-05 17:00:00');
 });
 
 test('Q uses LOD × area when computing actual hours', function () {
     // Build a project with LOD 400 × area 600 = 1.15 × 1.31 = 1.5065
     // K = 8h, actual hours = 8 × 1.5065 = 12.052h
-    // From Sun 09:00 + 12h = ? — 8h fills Sun, then 4h on Mon → Mon 13:00.
+    // From assigned Mon 09:00 + 12h = 8h fills Mon, then 4h on Tue → Tue 13:00.
     $client = ClientModel::create(['name' => 'C']);
     $project = Project::create([
         'client_id' => $client->id,
@@ -124,10 +125,10 @@ test('Q uses LOD × area when computing actual hours', function () {
         'workflow_id' => $workflow->id, 'name' => 'T', 'tsr_id' => $tsr->id, 'case' => 'Normal',
         'assigned_to' => $user->id, 'assigned_date' => '2026-05-04',
     ]);
-    // ≈ 12.05h from evaluation_start (Sun snap 2026-05-03 09:00) → 8h fills Sun,
-    // 4.05h spills into next working day (Mon 13:03).
+    // ≈ 12.05h from the assigned date (Mon 2026-05-04 09:00) → 8h fills Mon,
+    // 4.05h spills into the next working day (Tue 13:03).
     $q = $task->fresh()->actual_expected_finish;
-    expect($q->format('Y-m-d'))->toBe('2026-05-04')
+    expect($q->format('Y-m-d'))->toBe('2026-05-05')
         ->and($q->hour)->toBeGreaterThanOrEqual(13)
         ->and($q->hour)->toBeLessThanOrEqual(14);
 });
@@ -135,9 +136,9 @@ test('Q uses LOD × area when computing actual hours', function () {
 test('Q for Resp method consumes no time (returns previous chain end snapped)', function () {
     $respTsr = Tsr::create(['name' => 'Resp', 'kind' => 'main', 'method' => 'Resp', 'expect_hours' => 8, 'case' => 'Normal']);
     $task = scheduledTask(['tsr_id' => $respTsr->id]);
-    // First task chain start = evaluation_start snapped to Sun 09:00.
-    // Resp adds 0 hours → Q = Sun 09:00.
-    expect($task->fresh()->actual_expected_finish?->toDateTimeString())->toBe('2026-05-03 09:00:00');
+    // Chain start floors at the assigned date (Mon 09:00); Resp adds 0 hours,
+    // so Q = Mon 09:00.
+    expect($task->fresh()->actual_expected_finish?->toDateTimeString())->toBe('2026-05-04 09:00:00');
 });
 
 test('Q is null when task has no assignee', function () {
@@ -174,10 +175,11 @@ test('S is positive when finishing later than promised', function () {
 });
 
 test('S falls back to Q when R is missing', function () {
-    // First task: P = Mon 17:00, Q = Sun 17:00 → workingDaysBetween(Mon, Sun) = -1.
-    // (Engineer projected to finish 1 working day BEFORE client deadline.)
+    // First task now floors Q at the assigned date too: P = Mon 17:00 and
+    // Q = Mon 17:00 → workingDaysBetween = 0 (engineer projected to hit the
+    // client deadline exactly).
     $task = scheduledTask();
-    expect($task->fresh()->delay_working_days)->toBe(-1);
+    expect($task->fresh()->delay_working_days)->toBe(0);
 });
 
 // ============================================================
@@ -224,8 +226,9 @@ test('queue recompute follows queue_order over assigned_date', function () {
     $t1->refresh();
     $t2->refresh();
 
-    // t2 is now first; its chain begins from evaluation_start.
-    // t1 is second; its Q starts from t2's Q.
-    expect($t2->actual_expected_finish?->toDateTimeString())->toBe('2026-05-03 17:00:00');
-    expect($t1->actual_expected_finish?->toDateTimeString())->toBe('2026-05-04 17:00:00');
+    // t2 is now first; its chain floors at its own assigned date (Tue 09:00).
+    // t1 is second; it can't start before t2 finishes (Tue 17:00) even though
+    // t1 was assigned earlier (Mon) → Wed 17:00.
+    expect($t2->actual_expected_finish?->toDateTimeString())->toBe('2026-05-05 17:00:00');
+    expect($t1->actual_expected_finish?->toDateTimeString())->toBe('2026-05-06 17:00:00');
 });

@@ -61,6 +61,22 @@ class TaskScheduler
 
         $start = CarbonImmutable::parse($start);
 
+        // Q must never begin before the task was actually assigned. Without this
+        // floor the first task in an engineer's queue anchors to the fixed
+        // evaluation_start and can land *before* its own assigned date (e.g. a
+        // task assigned in June whose Q computes from the May evaluation_start).
+        // Taking the later of (previous finish | evaluation_start) and the
+        // assigned date also keeps mid-queue tasks honest: an engineer can't
+        // start a task before it has been handed to them, even if they cleared
+        // the previous one earlier.
+        if ($task->assigned_date) {
+            $assignedStart = CarbonImmutable::parse($task->assigned_date)
+                ->setTime($this->calendar->startHour, 0);
+            if ($assignedStart->greaterThan($start)) {
+                $start = $assignedStart;
+            }
+        }
+
         $method = $task->tsr?->method;
         if ($method === 'Resp') {
             return $this->calendar->snap($start);
@@ -69,8 +85,12 @@ class TaskScheduler
         // Real-effort hours: actual_hours-based when the TSR carries one, else
         // the client-promised K (historical fallback). The per-engineer factor
         // is layered on top here.
-        $hours = $this->factor->actualHours($task)
-            * (float) ($task->employee_hours_factor ?? 1);
+        // Round ONCE over the full product (incl. the per-engineer factor) so
+        // the hours fed into Q match the Actual h shown on the sheet exactly.
+        $hours = round(
+            $this->factor->actualHoursRaw($task) * (float) ($task->employee_hours_factor ?? 1),
+            2
+        );
         if ($hours <= 0) {
             return $this->calendar->snap($start);
         }
@@ -168,6 +188,12 @@ class TaskScheduler
             WorkflowTask::query()
                 ->with(['tsr', 'workflow.project.client'])
                 ->where('assigned_to', $userId)
+                // Don't rewrite P/Q/S on already-settled tasks — their schedule
+                // is history. A later factor / holiday / leave change must not
+                // mutate the recorded delay of work that's already delivered.
+                // Open tasks still chain off a done predecessor's persisted R||Q
+                // (previousAssigneeTask reads it directly, no status filter).
+                ->whereNotIn('status', ['done', 'skipped'])
                 ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
                 ->orderBy('assigned_date')
                 ->orderBy('id')

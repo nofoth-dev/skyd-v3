@@ -73,7 +73,7 @@
         ? $assignees->pluck('id')->all()
         : null;
 
-    $mainRows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests'])
+    $mainRows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests', 'reworkedFrom.tsr'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
         ->when($showAll && $allowedAssigneeIds !== null, fn($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
         ->when($showAll && $allowedAssigneeIds === null, fn($q) => $q->whereNotNull('assigned_to'))
@@ -93,6 +93,7 @@
                 'is_subtask'             => false,
                 'parent_id'              => null,
                 'parent_name'            => null,
+                'reworked_from_name'     => $t->reworkedFrom?->tsr?->name ?? $t->reworkedFrom?->name,
                 'status'                 => $t->status,
                 'employee_status'        => $t->employee_status,
                 'client'                 => $t->workflow?->project?->client?->name,
@@ -159,6 +160,7 @@
                 'is_subtask'             => true,
                 'parent_id'              => $parent?->id,
                 'parent_name'            => $parent?->tsr?->name ?? $parent?->name,
+                'reworked_from_name'     => null,
                 'status'                 => $s->status,
                 'employee_status'        => $s->employee_status,
                 'client'                 => $project?->client?->name,
@@ -173,7 +175,9 @@
                 'assigned_date'          => optional($s->assigned_date)?->format('Y-m-d'),
                 'queue_order'            => null,
                 'expected_hours'         => $s->expected_hours,
-                'employee_hours_factor'  => 1.0,
+                // Inherit the parent task's engineer factor so the subtask's
+                // Actual h reflects the assignee's speed (hardcoding 1.0 dropped it).
+                'employee_hours_factor'  => (float) ($parent->employee_hours_factor ?? 1),
                 'lod_area_factor'        => round($lodAreaFactor, 4),
                 'actual_base'            => $subActualBase,
                 'client_factor'          => $parent ? round($factor->clientFactor($parent), 4) : 1.0,
@@ -214,6 +218,7 @@
             'is_extra'               => true,
             'parent_id'              => null,
             'parent_name'            => null,
+            'reworked_from_name'     => null,
             'status'                 => $t->status,
             'employee_status'        => $t->employee_status,
             'client'                 => null,
@@ -519,6 +524,13 @@
                                         <span class="text-[9px] uppercase tracking-widest text-indigo-500"
                                               :title="`Subtask of: ${row.parent_name ?? ''}`">
                                             ↳ subtask · <span x-text="row.parent_name ?? '—'"></span>
+                                        </span>
+                                    </template>
+                                    {{-- Rework spawned by an approved edit/redesign case request. --}}
+                                    <template x-if="row.reworked_from_name">
+                                        <span class="text-[9px] uppercase tracking-widest text-violet-600"
+                                              :title="`Rework (${row.case}) of: ${row.reworked_from_name}`">
+                                            ↻ rework of <span x-text="row.reworked_from_name"></span>
                                         </span>
                                     </template>
                                     <span class="font-medium" x-text="row.task ?? '—'"></span>
@@ -923,8 +935,11 @@
                 const q = new Date(row.actual_expected_finish.replace(' ', 'T'));
                 if (isNaN(r) || isNaN(q)) return null;
                 const days = (r.getTime() - q.getTime()) / 86400000;
-                // hoursPerDay from server config (Blade-injected).
-                return Math.round(days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours * 10000) / 10000;
+                // hoursPerDay from server config (Blade-injected). Match PHP
+                // round() (half away from zero) so the live value equals the
+                // server's delayToTaskRatio after a save.
+                const ratio = days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours;
+                return Math.sign(ratio) * Math.round(Math.abs(ratio) * 10000) / 10000;
             },
 
             // Group rows under their assignee so the admin view can render

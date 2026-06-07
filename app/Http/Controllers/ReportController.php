@@ -165,7 +165,7 @@ class ReportController extends Controller
             ->get(['id', 'tsr_id', 'case', 'expected_hours', 'workflow_id', 'delay_working_days']);
 
         // KPI sum needs project area + tsr to flow through FactorCalculator.
-        $done->load(['tsr:id,name,expect_hours,method', 'workflow.project:id,area']);
+        $done->load(['tsr:id,name,expect_hours,method,factor', 'workflow.project:id,area']);
 
         $kpiTotal = 0.0;
         foreach ($done as $t) {
@@ -327,7 +327,7 @@ class ReportController extends Controller
                          ->whereBetween('assigned_date', [$range['from']->toDateString(), $range['to']->toDateString()]);
                   });
             })
-            ->with(['tsr:id,name,expect_hours,method', 'workflow.project:id,area'])
+            ->with(['tsr:id,name,expect_hours,method,factor', 'workflow.project:id,area'])
             ->get();
 
         $byUser = $tasks->groupBy('assigned_to');
@@ -626,7 +626,7 @@ class ReportController extends Controller
         $tasks = WorkflowTask::query()
             ->whereNotNull('assigned_to')
             ->whereBetween('updated_at', [$range['from'], $range['to']])
-            ->with(['tsr:id,name,expect_hours,method', 'workflow.project:id,area'])
+            ->with(['tsr:id,name,expect_hours,method,factor', 'workflow.project:id,area'])
             ->get();
 
         // Ad-hoc tasks live outside the workflow pipeline but still count

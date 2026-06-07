@@ -877,11 +877,16 @@
                 const amt  = Number(row.amount || 0);
                 const rate = Number(row.vat_rate || 0);
                 if (rate <= 0) return 0;
-                const net = amt / (1 + rate / 100);
+                // Mirror Payment::vatBreakdown EXACTLY: round NET first, VAT is
+                // the residual (rounding VAT first drifts by 0.01 at non-5% rates).
+                const net = Math.round((amt / (1 + rate / 100)) * 100) / 100;
                 return Math.round((amt - net) * 100) / 100;
             },
             netOf(row) {
-                return Math.round((Number(row.amount || 0) - this.vatOf(row)) * 100) / 100;
+                const amt  = Number(row.amount || 0);
+                const rate = Number(row.vat_rate || 0);
+                if (rate <= 0) return amt;
+                return Math.round((amt / (1 + rate / 100)) * 100) / 100;
             },
 
             // Re-roll the project-card totals from its current payment rows
@@ -909,11 +914,15 @@
                 project.balance        = Math.round((billed - received) * 100) / 100;
                 project.count          = project.payments.length;
                 project.received_count = receivedCount;
+                // Mirror Project::financialStatus exactly: compare ROUNDED totals
+                // (float accumulators can land a hair below billed and flip the
+                // badge on refresh), and treat a ledger netted to ≤0 by
+                // discounts/write-offs (with money collected) as 'paid'.
                 project.financial      = project.count === 0
                     ? 'none'
-                    : (received >= billed && billed > 0)
+                    : (project.balance <= 0 && (project.received > 0 || project.billed > 0))
                         ? 'paid'
-                        : (received > 0 ? 'partial' : 'pending');
+                        : (project.received > 0 ? 'partial' : 'pending');
             },
 
             // ----- Adjustment modal (Phase 4) -----
@@ -992,7 +1001,8 @@
                     const fresh = await res.json();
                     const amt  = Number(fresh.amount || 0);
                     const rate = Number(fresh.vat_rate || 0);
-                    const net  = rate > 0 ? amt / (1 + rate / 100) : amt;
+                    // Round NET first (match Payment::vatBreakdown), VAT residual.
+                    const net  = rate > 0 ? Math.round((amt / (1 + rate / 100)) * 100) / 100 : amt;
                     project.payments.push({
                         id:               fresh.id,
                         label:            fresh.label,
@@ -1005,7 +1015,7 @@
                         receipt_number:   fresh.receipt_number,
                         vat_rate:         rate,
                         vat_amount:       Math.round((amt - net) * 100) / 100,
-                        net_amount:       Math.round(net * 100) / 100,
+                        net_amount:       net,
                         due_date:         this.dateOnly(fresh.due_date),
                         received_at:      this.dateOnly(fresh.received_at),
                         received_by:      fresh.received_by?.name ?? null,

@@ -119,8 +119,12 @@ test('seeded tasks now have P (client_expected_finish) computed on first save', 
     // Bug #3 fix: WorkflowTask::saved hook checks wasRecentlyCreated, so
     // tasks created in seeders (with assigned_to + assigned_date set on
     // INSERT) get P/Q/S computed without needing a follow-up UPDATE.
+    // 0-hour tasks (payment milestones, Retargeting) legitimately have no P —
+    // clientExpectedFinish() returns null when expected_hours <= 0 — so they're
+    // excluded from this assertion.
     $assignedTasks = WorkflowTask::whereNotNull('assigned_to')
         ->whereNotNull('assigned_date')
+        ->where('expected_hours', '>', 0)
         ->get();
 
     expect($assignedTasks->count())->toBeGreaterThan(0);
@@ -161,24 +165,57 @@ test('Sahara project area=800 actually persisted (not defaulted to 400)', functi
     expect($sahara->area)->toBe(800);
 });
 
-test('each project lands the right workflow template (Golden / Diamond / VIP)', function () {
-    $byTemplate = [
-        'Acme Studio Loft'       => 'Golden',
-        'Nile Townhouse'         => 'Diamond',
-        'Sahara Family Compound' => 'VIP',
-    ];
-    foreach ($byTemplate as $projectName => $templateName) {
+test('Gold is the only seeded workflow template', function () {
+    $templates = \App\Models\WorkflowTemplate::pluck('name')->all();
+    expect($templates)->toEqual(['Gold']);
+});
+
+test('each demo project lands the single Gold workflow template', function () {
+    foreach (['Acme Studio Loft', 'Nile Townhouse', 'Sahara Family Compound'] as $projectName) {
         $project = Project::where('name', $projectName)->with('workflow.template')->first();
         expect($project)->not->toBeNull("Project '{$projectName}' missing");
-        expect($project->workflow?->template?->name)->toBe($templateName, "Project '{$projectName}' should apply '{$templateName}'");
+        expect($project->workflow?->template?->name)->toBe('Gold', "Project '{$projectName}' should apply 'Gold'");
     }
 });
 
-test('workflow templates point at real TSRs', function () {
-    $template = \App\Models\WorkflowTemplate::with('tasks.tsr')->where('name', 'VIP')->first();
+test('the Gold template points at real TSRs', function () {
+    $template = \App\Models\WorkflowTemplate::with('tasks.tsr')->where('name', 'Gold')->first();
     expect($template)->not->toBeNull();
     expect($template->tasks->count())->toBeGreaterThan(0);
     foreach ($template->tasks as $t) {
         expect($t->tsr)->not->toBeNull("Template task '{$t->name}' has no TSR");
     }
+});
+
+test('TSR catalog seeds the main/subtask hierarchy under the phase TSRs', function () {
+    // Phase TSRs (kind=main) own subtask-kind TSRs via parent_tsr_id.
+    $expected = [
+        'Arch'      => ['Architecture concept', 'Visit, Arch Meeting'],
+        'Facade'    => ['Facade/F/N.V', 'additintal Side', 'Landscape', 'Combine & subm.'],
+        'Stuct'     => ['STRC. Design Coo.', 'Stuct. CHECK'],
+        'ARCH Subm' => ['ARCH Finalizing', 'ARCH Printing', 'ARCH Folding', 'ARCH Delivery', 'Arch Vid'],
+    ];
+
+    foreach ($expected as $parentName => $subNames) {
+        $parent = Tsr::where('name', $parentName)->where('kind', 'main')->first();
+        expect($parent)->not->toBeNull("Phase TSR '{$parentName}' missing");
+        expect($parent->subtaskTsrs()->orderBy('order')->pluck('name')->all())
+            ->toEqual($subNames, "Subtasks under '{$parentName}' don't match");
+    }
+
+    // Subtask-kind TSRs carry no method/hours — they inherit from the parent.
+    $concept = Tsr::where('name', 'Architecture concept')->first();
+    expect($concept->kind)->toBe('subtask');
+    expect($concept->method)->toBeNull();
+
+    expect(Tsr::where('kind', 'subtask')->count())->toBe(30);
+});
+
+test('applying Gold materialises subtasks under each phase task', function () {
+    // The "Arch" phase task in a seeded workflow should carry its two subtasks
+    // (materialised from the TSR catalog by WorkflowTask::created).
+    $archTask = WorkflowTask::whereHas('tsr', fn ($q) => $q->where('name', 'Arch'))->first();
+    expect($archTask)->not->toBeNull();
+    expect($archTask->subtasks()->pluck('name')->sort()->values()->all())
+        ->toEqual(['Architecture concept', 'Visit, Arch Meeting']);
 });

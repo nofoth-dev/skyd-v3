@@ -8,6 +8,7 @@ use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\HolidayController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ReworkController;
 use App\Http\Controllers\RulesController;
 use App\Http\Controllers\TsrController;
 use App\Http\Controllers\NotificationController;
@@ -50,6 +51,7 @@ Route::middleware('auth')->group(function () {
     Route::view('/payments-page/aging', 'payments-aging')->name('payments.aging');
     Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
+    Route::get('/reworks-page',    [ReworkController::class, 'index'])->name('reworks.page');
 
     // Holidays — admin-only firm-wide off-day catalog. Mutations recompute
     // every active engineer queue so existing tasks pick up the new mask

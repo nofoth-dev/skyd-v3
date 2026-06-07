@@ -13,6 +13,7 @@
     $project->load(
         'client',
         'workflow.tasks.tsr',
+        'workflow.tasks.reworkedFrom.tsr',
         'workflow.tasks.assignee',
         'workflow.tasks.caseRequests',
         'workflow.tasks.prerequisites:id,name',
@@ -52,6 +53,7 @@
                 'id'                     => $t->id,
                 'order'                  => $t->order,
                 'name'                   => $t->name,
+                'reworked_from_name'     => $t->reworkedFrom?->tsr?->name ?? $t->reworkedFrom?->name,
                 'tsr_id'                 => $t->tsr_id !== null ? (string) $t->tsr_id : '',
                 'method'                 => $t->tsr?->method,
                 'tsr_hours'              => $t->tsr?->expect_hours,
@@ -554,6 +556,12 @@
                                                         </span>
                                                     </div>
                                                     <div class="text-sm font-semibold leading-tight" x-text="phase.name"></div>
+                                                    <template x-if="phase.reworked_from_name">
+                                                        <div class="text-[9px] uppercase tracking-widest text-violet-600 mt-0.5"
+                                                             :title="`Rework (${phase.case}) of: ${phase.reworked_from_name}`">
+                                                            ↻ rework of <span x-text="phase.reworked_from_name"></span>
+                                                        </div>
+                                                    </template>
                                                     <div class="text-[10px] text-slate-500 mt-0.5 truncate" x-text="phase.assignee_name ?? '—'"></div>
 
                                                     {{-- Upstream prereqs --}}
@@ -705,6 +713,13 @@
                                 <td class="px-3 py-1.5 font-medium">
                                     <div class="flex items-center gap-1.5">
                                         <span x-text="row.name"></span>
+                                        {{-- Rework spawned by an approved edit/redesign case request. --}}
+                                        <template x-if="row.reworked_from_name">
+                                            <span class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-700"
+                                                  :title="`Rework (${row.case}) of: ${row.reworked_from_name}`">
+                                                ↻ rework of <span x-text="row.reworked_from_name"></span>
+                                            </span>
+                                        </template>
                                         <template x-if="subtasksOf(row).length > 0">
                                             <a @click.prevent="view = 'subs'; jumpToParent = row.id" href="#"
                                                class="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-700 hover:bg-violet-100"
@@ -1289,7 +1304,10 @@
                 const q = new Date(row.actual_expected_finish.replace(' ', 'T'));
                 if (isNaN(r) || isNaN(q)) return null;
                 const days = (r.getTime() - q.getTime()) / 86400000;
-                return Math.round(days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours * 10000) / 10000;
+                // Match PHP round() (half away from zero) so the live value
+                // equals the server's delayToTaskRatio after a save.
+                const ratio = days * {{ (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour') }} / hours;
+                return Math.sign(ratio) * Math.round(Math.abs(ratio) * 10000) / 10000;
             },
 
             // ---- Tree helpers ------------------------------------------------

@@ -142,6 +142,8 @@ class RulesController extends Controller
         WorkflowTask::query()
             ->with('tsr', 'workflow.project')
             ->whereHas('tsr')
+            // Don't rewrite billed K on settled tasks — already invoiced history.
+            ->whereNotIn('status', ['done', 'skipped'])
             ->cursor()
             ->each(function (WorkflowTask $task) use ($factor) {
                 $base = (float) (optional($task->tsr)->expect_hours ?? 0);

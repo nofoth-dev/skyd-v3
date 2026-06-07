@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Subtask;
 use App\Models\Tsr;
 use App\Models\WorkflowTask;
+use App\Services\FactorCalculator;
+use App\Services\TaskScheduler;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -193,6 +195,35 @@ class TsrController extends Controller
                 Subtask::where('tsr_id', $tsr->id)->delete();
             } elseif ($tsr->kind === 'subtask' && (int) $tsr->parent_tsr_id !== (int) $oldParentTsrId) {
                 $this->reparentLiveSubtasks($tsr);
+            }
+
+            // Cost inputs changed → cascade to every LIVE task built from this
+            // TSR, same as the /rules editor. Without this, existing tasks keep
+            // stale K (and stale Q for actual_hours edits). The TSR catalog is
+            // the source of truth, so a correction here must follow through.
+            // Settled (done/skipped) tasks are left as invoiced history.
+            if ($tsr->wasChanged(['expect_hours', 'actual_hours', 'factor'])) {
+                $factor    = app(FactorCalculator::class);
+                $scheduler = TaskScheduler::fromConfig();
+                $assignees = [];
+                WorkflowTask::where('tsr_id', $tsr->id)
+                    ->whereNotIn('status', ['done', 'skipped'])
+                    ->with('workflow.project.client')
+                    ->cursor()
+                    ->each(function (WorkflowTask $task) use ($tsr, $factor, &$assignees) {
+                        // K depends on expect_hours; recompute it. (A no-op save
+                        // when only actual_hours/factor moved — Q handled below.)
+                        $task->expected_hours = $factor->clientHours((float) ($tsr->expect_hours ?? 0), $task);
+                        $task->save();
+                        if ($task->assigned_to) {
+                            $assignees[$task->assigned_to] = true;
+                        }
+                    });
+                // actual_hours / factor move Q (real-effort base) + KPI but not
+                // K, so a no-op K save won't reschedule — do it explicitly.
+                foreach (array_keys($assignees) as $uid) {
+                    $scheduler->recomputeAssigneeQueue((int) $uid);
+                }
             }
 
             return $tsr;

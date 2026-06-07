@@ -6,114 +6,105 @@ use App\Models\Tsr;
 use App\Models\WorkflowTemplate;
 use App\Models\WorkflowTemplateTask;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 class WorkflowTemplateSeeder extends Seeder
 {
     /**
-     * Templates realigned 2026-06-03 to the Q2-2026 TSR catalog (see TsrSeeder).
-     * Phases run sales → architecture → structure → MEP → municipality →
-     * interior → landscape → delivery, mirroring the firm's villa flow.
+     * The firm's single villa workflow template — "Gold" (rebuilt 2026-06-07
+     * to match production; the old Golden / Diamond / VIP tiers were dropped).
      *
-     *   Golden  — fast-track architecture-only package.
-     *   Diamond — architecture + structure + MEP + municipality submission.
-     *   VIP     — full white-glove: Diamond plus per-room interior, landscape,
-     *             shop drawings and printing/video deliverables.
+     * Only the top-level (phase) tasks are listed here. Subtasks come from the
+     * TSR catalog automatically: the "Arch", "Facade", "Stuct" and "ARCH Subm"
+     * rows point at container TSRs, and WorkflowTask::created materialises their
+     * subtask TSRs when the template is applied to a project.
      *
-     * Task names below match the Q2-2026 catalog exactly. The previous catalog's
-     * "ARCH submission" and "Electric Coo." have no equivalent in Q2-2026 and
-     * were dropped; "Architecture Finalizing" → "ARCH Finalizing" and
-     * "SH.D (6)" → "SH.D P1".
+     * The DAG below is the prerequisite graph cloned into each project's
+     * workflow on apply — it gates which phase opens next.
      */
     public function run(): void
     {
         $tsr = Tsr::all()->keyBy('name');
 
-        $templates = [
+        $template = WorkflowTemplate::updateOrCreate(
+            ['name' => 'Gold'],
             [
-                'name'        => 'Golden',
-                'description' => 'Fast-track core. Concept → finalising → municipality submission. No interior detailing or MEP.',
-                'tasks'       => [
-                    'Client Contract Prepartion',
-                    'Architecture concept',
-                    'ARCH Finalizing',
-                    'Munisiplity Submission',
-                ],
-            ],
-            [
-                'name'        => 'Diamond',
-                'description' => 'Architecture + structure + MEP coordination, finishing at architectural finalising and printing.',
-                'tasks'       => [
-                    'Client Contract Prepartion',
-                    'Visit, Arch Meeting follow up',
-                    'Architecture concept',
-                    'ARCH Finalizing',
-                    'Facade/F/N.V',
-                    'BIM',
-                    'STRC. Design Coo.',
-                    'Basic MEP',
-                    'MEP(Arch2-3)',
-                    'Munisiplity Submission',
-                    'ARCH Printing',
-                ],
-            ],
-            [
-                'name'        => 'VIP',
-                'description' => 'White-glove villa package. Full architecture/structure/MEP, per-room interior, shop drawings, landscape and delivery.',
-                'tasks'       => [
-                    'Client Contract Prepartion',
-                    'Visit, Arch Meeting follow up',
-                    'Architecture concept',
-                    'ARCH Finalizing',
-                    'Facade/F/N.V',
-                    'BIM',
-                    'BIM CHECK',
-                    'STRC. Design Coo.',
-                    'Stuct. CHECK',
-                    'Basic MEP',
-                    'MEP(Arch2-3)',
-                    'Munisiplity Submission',
-                    'Moodboard, Int, Meeting',
-                    'Plans+MEP(Int.)',
-                    'Hall',
-                    'Majlis',
-                    'Master',
-                    'Master Bathroom',
-                    'Kitchen',
-                    'SH.D P1',
-                    'Landscape',
-                    'Land SH.D',
-                    'ARCH Printing',
-                    'Int. Printing',
-                    'Arch Vid',
-                    'Vid-Interior',
-                ],
-            ],
+                'description' => 'Standard villa flow: sales → architecture concept → facade → structure → MEP → municipality submission → architectural submission.',
+                'is_active'   => true,
+            ]
+        );
+
+        // Rebuild from scratch. Mass delete (no model events) — the FK
+        // cascadeOnDelete clears this template's DAG edges with it.
+        $template->tasks()->delete();
+
+        // Ordered phase list (top-level tasks only).
+        $taskNames = [
+            'Sales Meeting',
+            'Arch',
+            'ARCH ARCHIVING',
+            'Retargeting(Package Upgrade)',
+            'Facade',
+            '2nd Payment',
+            'BIM',
+            'BIM CHECK',
+            'Stuct',
+            'Non-approved Delivery',
+            'Munisiplity Submission',
+            'Basic MEP',
+            'Nama Submission',
+            '3ird Payment',
+            'ARCH Subm',
         ];
 
-        foreach ($templates as $t) {
-            $template = WorkflowTemplate::updateOrCreate(
-                ['name' => $t['name']],
-                [
-                    'description' => $t['description'],
-                    'is_active'   => true,
-                ]
-            );
+        // task name => prerequisite task names (the template DAG).
+        $dependencies = [
+            'Arch'                         => ['Sales Meeting'],
+            'ARCH ARCHIVING'               => ['Arch'],
+            'Retargeting(Package Upgrade)' => ['Arch'],
+            'Facade'                       => ['Retargeting(Package Upgrade)'],
+            '2nd Payment'                  => ['Facade'],
+            'BIM'                          => ['2nd Payment'],
+            'BIM CHECK'                    => ['BIM'],
+            'Stuct'                        => ['BIM CHECK'],
+            'Non-approved Delivery'        => ['Stuct'],
+            'Munisiplity Submission'       => ['Stuct'],
+            'Basic MEP'                    => ['Stuct'],
+            'Nama Submission'              => ['Munisiplity Submission', 'Basic MEP'],
+            '3ird Payment'                 => ['Nama Submission'],
+            'ARCH Subm'                    => ['3ird Payment'],
+        ];
 
-            $template->tasks()->delete();
+        $taskByName = [];
+        foreach ($taskNames as $i => $name) {
+            $t_tsr = $tsr->get($name);
+            if (! $t_tsr) {
+                $this->command?->warn("TsrSeeder did not produce TSR '{$name}' — skipped in Gold template.");
+                continue;
+            }
 
-            foreach ($t['tasks'] as $i => $tsrName) {
-                $t_tsr = $tsr->get($tsrName);
-                if (! $t_tsr) {
-                    $this->command?->warn("TsrSeeder did not produce TSR '{$tsrName}' — skipped in template '{$t['name']}'.");
-                    continue;
-                }
+            $taskByName[$name] = WorkflowTemplateTask::create([
+                'template_id' => $template->id,
+                'tsr_id'      => $t_tsr->id,
+                'name'        => $name,
+                'order'       => $i,
+            ]);
+        }
 
-                WorkflowTemplateTask::create([
-                    'template_id' => $template->id,
-                    'tsr_id'      => $t_tsr->id,
-                    'name'        => $tsrName,
-                    'order'       => $i,
-                ]);
+        // Wire the prerequisite DAG.
+        foreach ($dependencies as $name => $prereqNames) {
+            $task = $taskByName[$name] ?? null;
+            if (! $task) {
+                continue;
+            }
+
+            $prereqIds = collect($prereqNames)
+                ->map(fn ($n) => $taskByName[$n]?->id)
+                ->filter()
+                ->all();
+
+            if ($prereqIds) {
+                $task->prerequisites()->sync($prereqIds);
             }
         }
     }

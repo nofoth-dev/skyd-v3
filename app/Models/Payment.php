@@ -93,9 +93,13 @@ class Payment extends Model
      */
     public function isOverdue(): bool
     {
+        // Past due only once the due DAY has fully elapsed — an instalment due
+        // today still has until end of day, so it isn't overdue yet. Keeps the
+        // Overdue tile, the row badge and the AR aging buckets consistent (a
+        // due-today row reads "Not yet due" with daysOverdue 0, not "overdue +0").
         return $this->due_date !== null
             && $this->received_at === null
-            && $this->due_date->isPast();
+            && $this->due_date->startOfDay()->lt(now()->startOfDay());
     }
 
     /**
@@ -108,6 +112,8 @@ class Payment extends Model
         if ($this->due_date === null || $this->received_at !== null) {
             return null;
         }
-        return (int) $this->due_date->diffInDays(now(), false);
+        // Day-granularity whole-day difference, so a same-day due date is 0
+        // (not a truncated intraday fraction) and aligns with isOverdue().
+        return (int) $this->due_date->startOfDay()->diffInDays(now()->startOfDay(), false);
     }
 }

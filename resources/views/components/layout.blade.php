@@ -63,6 +63,16 @@
         ];
     }
 
+    // Reworks — audit of edited/redesigned tasks. Admin/PM only (same
+    // reviewers who approve the case-change requests that spawn them).
+    if ($me?->hasRole('admin', 'pm')) {
+        $nav[] = [
+            'label' => 'Reworks',
+            'route' => 'reworks.page',
+            'icon'  => 'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15',
+        ];
+    }
+
     // Payment ledger — accountant's workspace; admin/PM see it for
     // oversight (read-only — they can't add or modify rows).
     if ($me?->canViewPayments()) {

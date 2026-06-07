@@ -14,15 +14,16 @@ use Illuminate\Database\Seeder;
 class WorkflowSeeder extends Seeder
 {
     /**
-     * Seeds one workflow per main project by applying the matching template,
-     * then assigning each materialised task to a sensible person. Templates
-     * own the task list + DAG; this seeder owns demo-state polish (who's
-     * doing what, when, which task is in_progress, which has a pending
-     * case-change request waiting for /approvals).
+     * Seeds one workflow per main project by applying the firm's single "Gold"
+     * template, then assigning each materialised task to a sensible person. The
+     * template owns the task list + DAG (and the TSR catalog owns the subtasks
+     * that materialise under the phase tasks); this seeder owns demo-state
+     * polish (who's doing what, when, which task is in_progress, which has a
+     * pending case-change request waiting for /approvals).
      *
-     *   Acme Studio Loft       → Golden  template (5 tasks)
-     *   Nile Townhouse         → Diamond template (12 tasks) + pending case request
-     *   Sahara Family Compound → VIP     template (28 tasks)
+     *   Acme Studio Loft       → Gold template
+     *   Nile Townhouse         → Gold template + pending case request
+     *   Sahara Family Compound → Gold template
      *
      * Acme Advisory Retainer is intentionally left without a workflow so the
      * SeederTest area=-1 KPI test can spin one up ad-hoc.
@@ -41,9 +42,9 @@ class WorkflowSeeder extends Seeder
         $engineers = collect([$eman, $khadija, $mahmoud, $sirine, $rayan, $layla])->filter()->values();
 
         $byTemplate = [
-            'Acme Studio Loft'       => 'Golden',
-            'Nile Townhouse'         => 'Diamond',
-            'Sahara Family Compound' => 'VIP',
+            'Acme Studio Loft'       => 'Gold',
+            'Nile Townhouse'         => 'Gold',
+            'Sahara Family Compound' => 'Gold',
         ];
 
         foreach (Project::all() as $project) {
@@ -66,9 +67,9 @@ class WorkflowSeeder extends Seeder
 
             $this->assignTasks($workflow, $project, $pm, $engineers);
 
-            // Diamond demo gets a pending case-change request so the
+            // The Nile Townhouse demo gets a pending case-change request so the
             // /approvals page has something to render for admin/PM users.
-            if ($templateName === 'Diamond' && $eman) {
+            if ($project->name === 'Nile Townhouse' && $eman) {
                 $this->seedPendingCaseRequest($workflow, $eman);
             }
 

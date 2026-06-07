@@ -49,16 +49,14 @@ class Subtask extends Model
             $sub->expected_hours = null;
         });
 
-        // Subtask hours are owned by the parent: ignore any incoming value and
-        // re-derive from the current slice so Σ(subs) == parent.expected_hours
-        // always holds.
+        // Subtask hours are parent-owned — computed by rebalanceFor (which saves
+        // quietly with an exact largest-remainder split). A normal update (e.g.
+        // a status change) must NOT recompute the slice, or it would reintroduce
+        // the even-split rounding drift (round(K/n) per slice doesn't re-sum to
+        // K). Just guard against tampering: revert any incoming hours change.
         static::updating(function (Subtask $sub) {
-            $parent = WorkflowTask::find($sub->task_id);
-            if ($parent && $parent->expected_hours !== null) {
-                $count = Subtask::where('task_id', $parent->id)->count();
-                if ($count > 0) {
-                    $sub->expected_hours = round((float) $parent->expected_hours / $count, 2);
-                }
+            if ($sub->isDirty('expected_hours')) {
+                $sub->expected_hours = $sub->getOriginal('expected_hours');
             }
         });
 
@@ -186,14 +184,32 @@ class Subtask extends Model
 
         if ($subs->isEmpty()) return;
 
-        $share = $parent->expected_hours === null
-            ? null
-            : round((float) $parent->expected_hours / $subs->count(), 2);
+        $n = $subs->count();
 
-        foreach ($subs as $sub) {
-            if ((float) $sub->expected_hours !== (float) $share) {
-                $sub->expected_hours = $share;
-                $sub->save();
+        // Parent has no K → clear every slice.
+        if ($parent->expected_hours === null) {
+            foreach ($subs as $sub) {
+                if ($sub->expected_hours !== null) {
+                    $sub->expected_hours = null;
+                    $sub->saveQuietly();
+                }
+            }
+            return;
+        }
+
+        // Slice in whole cents with a largest-remainder carry so Σ(subs) ==
+        // parent.expected_hours EXACTLY. round(K/n, 2) per slice would drift by
+        // ±0.01–0.02h whenever K/n isn't representable at 2 dp. saveQuietly
+        // bypasses the updating guard (which would otherwise revert the slice).
+        $cents     = (int) round((float) $parent->expected_hours * 100);
+        $baseCents = intdiv($cents, $n);
+        $remainder = $cents - $baseCents * $n;   // first $remainder slices get +1 cent
+
+        foreach ($subs->values() as $i => $sub) {
+            $slice = ($baseCents + ($i < $remainder ? 1 : 0)) / 100;
+            if ((float) $sub->expected_hours !== (float) $slice) {
+                $sub->expected_hours = $slice;
+                $sub->saveQuietly();
             }
         }
     }
