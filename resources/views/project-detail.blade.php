@@ -845,19 +845,26 @@
                                     @endif
                                 </td>
                                 <td class="px-3 py-1.5">
-                                    @if($canManageWorkflowStatus)
-                                        <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                                x-model="row.assigned_to"
-                                                x-init="$nextTick(() => { $el.value = row.assigned_to })"
-                                                @change="save(row, 'assigned_to')">
-                                            <option value="">— Unassigned —</option>
-                                            <template x-for="u in eligibleFor(row.tsr_id, row.assigned_to)" :key="u.id">
-                                                <option :value="u.id" x-text="u.name"></option>
-                                            </template>
-                                        </select>
-                                    @else
-                                        <span class="text-slate-700" x-text="row.assignee_name ?? '—'"></span>
-                                    @endif
+                                    {{-- A phase with subtasks isn't assigned to one engineer —
+                                         assignment lives on the subtasks. --}}
+                                    <template x-if="subtasksOf(row).length > 0">
+                                        <span class="text-[11px] text-slate-400 italic" title="This phase has subtasks — assignment is per subtask (Subtasks tab).">per subtask</span>
+                                    </template>
+                                    <template x-if="subtasksOf(row).length === 0">
+                                        @if($canManageWorkflowStatus)
+                                            <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                    x-model="row.assigned_to"
+                                                    x-init="$nextTick(() => { $el.value = row.assigned_to })"
+                                                    @change="save(row, 'assigned_to')">
+                                                <option value="">— Unassigned —</option>
+                                                <template x-for="u in eligibleFor(row.tsr_id, row.assigned_to)" :key="u.id">
+                                                    <option :value="u.id" x-text="u.name"></option>
+                                                </template>
+                                            </select>
+                                        @else
+                                            <span class="text-slate-700" x-text="row.assignee_name ?? '—'"></span>
+                                        @endif
+                                    </template>
                                 </td>
                                 <td class="px-3 py-1.5">
                                     <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
@@ -955,7 +962,6 @@
                                     <th class="px-3 py-2 text-left">Workflow</th>
                                     <th class="px-3 py-2 text-left">My status</th>
                                     <th class="px-3 py-2 text-left">Assignee</th>
-                                    <th class="px-3 py-2 text-left">Assigned</th>
                                     <th class="px-3 py-2 text-right">Hours</th>
                                     <th class="px-3 py-2 w-24"></th>
                                 </tr>
@@ -1030,7 +1036,6 @@
                                                 <span class="text-slate-600" x-text="sub.assignee_name ?? '—'"></span>
                                             @endif
                                         </td>
-                                        <td class="px-3 py-1.5 text-slate-500 text-[12px] tabular-nums" x-text="sub.assigned_date ?? '—'"></td>
                                         <td class="px-3 py-1.5 text-right tabular-nums">
                                             <span x-text="sub.expected_hours ?? '—'"></span>
                                             <span class="text-[10px] text-slate-400 ml-0.5" title="Auto-sliced from the main task's hours">auto</span>

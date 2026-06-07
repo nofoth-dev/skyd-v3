@@ -80,7 +80,9 @@ test('P with 16h client hours spans to next working day', function () {
 });
 
 test('P is null when assigned_date is missing', function () {
-    $task = scheduledTask(['assigned_date' => null]);
+    // Assigning an engineer auto-stamps a date now, so only an UNASSIGNED task
+    // can have no date — drop both to hit the no-date branch.
+    $task = scheduledTask(['assigned_to' => null, 'assigned_date' => null]);
     expect($this->scheduler->clientExpectedFinish($task))->toBeNull();
 });
 

@@ -92,6 +92,16 @@ class WorkflowTask extends Model
      */
     protected static function booted(): void
     {
+        // Picking an assignee auto-stamps the assigned date (J) when none is set
+        // yet — the date is what column P needs, so it shouldn't be a separate
+        // manual step. Fires before creating/updating so the value is persisted
+        // in the same save and the scheduler picks it up.
+        static::saving(function (WorkflowTask $task) {
+            if ($task->assigned_to !== null && $task->assigned_date === null) {
+                $task->assigned_date = now()->toDateString();
+            }
+        });
+
         // expected_hours stores *client-promised* hours (TSR base × case × priority).
         // LOD/area do not enter this number — they only scale the actual work
         // the assignee performs, which TaskScheduler applies separately for Q.
@@ -155,6 +165,15 @@ class WorkflowTask extends Model
                         'order'   => $i,
                         'status'  => $subStatus,
                     ]);
+                }
+
+                // A phase that owns subtasks is never assigned to one engineer —
+                // assignment lives on the subtasks. Clear any assignee that came
+                // in with the create (rework/manual), so the invariant holds
+                // regardless of how the task was made.
+                if ($subtaskTsrs->isNotEmpty() && $task->assigned_to !== null) {
+                    $task->assigned_to = null;
+                    $task->saveQuietly();
                 }
             }
 

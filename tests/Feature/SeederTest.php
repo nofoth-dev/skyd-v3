@@ -104,14 +104,21 @@ test('Acme Advisory Retainer project lands with area = -1 sentinel', function ()
     expect($advisory->area)->toBe(-1);
 });
 
-test('seeded workflow tasks all carry assignees (no silent nulls)', function () {
-    // Previously the WorkflowSeeder looked users up via @skyd.local keys
-    // that resolved to null, so every seeded task got assigned_to=null.
-    $tasks = WorkflowTask::all();
+test('seeded tasks: phases with subtasks are unassigned (assigned per subtask); others assigned', function () {
+    // A phase that owns subtasks isn't assigned to one engineer — the work and
+    // the assignment live on its subtasks. Every other (leaf) task carries an
+    // assignee (this also guards the old @skyd.local email-key regression).
+    $tasks = WorkflowTask::with('subtasks')->get();
     expect($tasks->count())->toBeGreaterThan(0);
     foreach ($tasks as $t) {
-        expect($t->assigned_to)
-            ->not->toBeNull("Task '{$t->name}' has no assignee — email lookup likely missed");
+        if ($t->subtasks->isNotEmpty()) {
+            expect($t->assigned_to)->toBeNull("Phase '{$t->name}' has subtasks — it should be unassigned");
+            foreach ($t->subtasks as $s) {
+                expect($s->assigned_to)->not->toBeNull("Subtask '{$s->name}' under '{$t->name}' should be assigned");
+            }
+        } else {
+            expect($t->assigned_to)->not->toBeNull("Task '{$t->name}' has no assignee");
+        }
     }
 });
 

@@ -184,9 +184,17 @@ class WorkflowTaskController extends Controller
             'employee_status'        => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
         ]);
 
-        // Enforce TSR eligibility on the main task assignee too.
+        // A phase that owns subtasks isn't assigned to one engineer — the work
+        // (and the assignment) lives on its subtasks.
         $newAssignee = array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $task->assigned_to;
-        $newTsrId    = array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $task->tsr_id;
+        if ($newAssignee && $task->subtasks()->exists()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'assigned_to' => 'This phase has subtasks — assign the subtasks instead, not the phase itself.',
+            ]);
+        }
+
+        // Enforce TSR eligibility on the main task assignee too.
+        $newTsrId = array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $task->tsr_id;
         $this->assertAssigneeEligible($newAssignee, $newTsrId);
         $this->assertAssigneeRoleFits($newAssignee, $newTsrId);
 

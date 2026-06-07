@@ -45,6 +45,14 @@ class Subtask extends Model
 
     protected static function booted(): void
     {
+        // Picking an assignee auto-stamps the assigned date when none is set yet
+        // (mirrors WorkflowTask — assignment shouldn't need a separate date step).
+        static::saving(function (Subtask $sub) {
+            if ($sub->assigned_to !== null && $sub->assigned_date === null) {
+                $sub->assigned_date = now()->toDateString();
+            }
+        });
+
         // New subtask → defer slice computation to created() once siblings can
         // see the new row.
         static::creating(function (Subtask $sub) {

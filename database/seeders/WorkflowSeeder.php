@@ -98,13 +98,28 @@ class WorkflowSeeder extends Seeder
         };
 
         foreach ($tasks as $i => $task) {
+            $date = date('Y-m-d', strtotime($base . " +{$i} days"));
+
+            // A phase with subtasks isn't assigned to one engineer — assignment
+            // lives on its subtasks. Date it (for column P) and round-robin its
+            // subtasks across the engineers.
+            if ($task->subtasks()->exists()) {
+                $task->update(['assigned_date' => $date]); // assignee stays null
+                foreach ($task->subtasks()->orderBy('order')->get() as $j => $sub) {
+                    $sub->update([
+                        'assigned_to' => $engineers[($i + $j + $rotate) % max($engineers->count(), 1)]?->id,
+                    ]);
+                }
+                continue;
+            }
+
             $assignee = $isPmTask($task->tsr, (string) $task->name) && $pm
                 ? $pm
                 : $engineers[($i + $rotate) % max($engineers->count(), 1)] ?? null;
 
             $task->update([
                 'assigned_to'   => $assignee?->id,
-                'assigned_date' => date('Y-m-d', strtotime($base . " +{$i} days")),
+                'assigned_date' => $date,
             ]);
         }
     }

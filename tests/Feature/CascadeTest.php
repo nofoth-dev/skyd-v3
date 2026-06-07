@@ -335,6 +335,63 @@ test('completing the last subtask auto-completes the parent phase, stamps R, ope
     expect($next->fresh()->status)->toBe('open');            // cascade opened the next phase
 });
 
+// ============================================================
+// CASE 10: a phase with subtasks isn't assignable; assignment is per subtask.
+//          Picking an assignee auto-stamps the assigned date.
+// ============================================================
+test('materialising subtasks clears the phase assignee (assignment is per subtask)', function () {
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $user     = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $mainTsr  = Tsr::create(['name' => 'MEP', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    Tsr::create(['name' => 'Floor 1', 'kind' => 'subtask', 'parent_tsr_id' => $mainTsr->id, 'expect_hours' => 0, 'case' => 'Normal']);
+
+    $task = WorkflowTask::create([
+        'workflow_id' => $workflow->id, 'name' => 'MEP', 'tsr_id' => $mainTsr->id, 'case' => 'Normal',
+        'assigned_to' => $user->id, 'assigned_date' => '2026-05-04', 'status' => 'open',
+    ]);
+
+    expect(Subtask::where('task_id', $task->id)->count())->toBe(1);
+    // The phase dropped its own assignee — work/assignment live on the subtask.
+    expect($task->fresh()->assigned_to)->toBeNull();
+});
+
+test('admin cannot assign a phase that has subtasks (422)', function () {
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $admin    = User::create(['name' => 'A', 'email' => 'a_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'admin']);
+    $eng      = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $mainTsr  = Tsr::create(['name' => 'MEP', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+    Tsr::create(['name' => 'Floor 1', 'kind' => 'subtask', 'parent_tsr_id' => $mainTsr->id, 'expect_hours' => 0, 'case' => 'Normal']);
+    $task = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'MEP', 'tsr_id' => $mainTsr->id, 'case' => 'Normal', 'status' => 'open']);
+
+    $this->actingAs($admin)->patchJson("/tasks/{$task->id}", ['assigned_to' => $eng->id])
+        ->assertStatus(422);
+    expect($task->fresh()->assigned_to)->toBeNull();
+});
+
+test('assigning an engineer auto-stamps the assigned date (task + subtask)', function () {
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $user     = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $tsr      = Tsr::create(['name' => 'T', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 40, 'case' => 'Normal']);
+
+    // Task created without an assignee or date → assigning later stamps the date.
+    $task = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'T', 'tsr_id' => $tsr->id, 'case' => 'Normal', 'status' => 'open']);
+    expect($task->fresh()->assigned_date)->toBeNull();
+    $task->update(['assigned_to' => $user->id]);
+    expect($task->fresh()->assigned_date)->not->toBeNull();
+
+    // Same for a subtask.
+    $sub = Subtask::create(['task_id' => $task->id, 'name' => 's', 'order' => 0, 'status' => 'open']);
+    expect($sub->fresh()->assigned_date)->toBeNull();
+    $sub->update(['assigned_to' => $user->id]);
+    expect($sub->fresh()->assigned_date)->not->toBeNull();
+});
+
 test('completing a subtask does NOT auto-complete the phase while siblings remain', function () {
     $admin = User::create([
         'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',
