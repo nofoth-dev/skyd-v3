@@ -3,12 +3,12 @@
 
     abort_unless(auth()->user()?->hasRole('admin', 'pm'), 403);
 
-    $pending = TaskCaseRequest::with(['task.workflow.project.client', 'task.tsr', 'requester'])
+    $pending = TaskCaseRequest::with(['task.workflow.project.client', 'task.tsr', 'subtask', 'requester'])
         ->where('status', 'pending')
         ->orderBy('created_at')
         ->get();
 
-    $recent = TaskCaseRequest::with(['task.workflow.project.client', 'requester', 'reviewer'])
+    $recent = TaskCaseRequest::with(['task.workflow.project.client', 'subtask', 'requester', 'reviewer'])
         ->whereIn('status', ['approved', 'rejected'])
         ->latest('reviewed_at')
         ->limit(20)
@@ -60,9 +60,14 @@
                             <div class="p-5">
                                 <div class="flex items-start justify-between gap-3 mb-3">
                                     <div class="min-w-0">
-                                        <div class="text-base font-semibold tracking-tight truncate">{{ $r->task?->name ?? '—' }}</div>
+                                        <div class="text-base font-semibold tracking-tight truncate">
+                                            {{ $r->subtask?->name ?? $r->task?->name ?? '—' }}
+                                            @if($r->subtask)
+                                                <span class="ml-1 align-middle text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-600">subtask</span>
+                                            @endif
+                                        </div>
                                         <div class="text-xs text-slate-500 mt-0.5 truncate">
-                                            {{ $r->task?->workflow?->project?->name ?? '—' }} · {{ $r->task?->workflow?->project?->client?->name ?? '—' }}
+                                            @if($r->subtask)↳ {{ $r->task?->name ?? '—' }} · @endif{{ $r->task?->workflow?->project?->name ?? '—' }} · {{ $r->task?->workflow?->project?->client?->name ?? '—' }}
                                         </div>
                                     </div>
                                     <div class="flex items-center gap-1.5 shrink-0">
@@ -175,7 +180,10 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
                             </svg>
                             <div class="min-w-0 flex-1">
-                                <div class="text-sm font-medium truncate">{{ $r->task?->name ?? '—' }}</div>
+                                <div class="text-sm font-medium truncate">
+                                    {{ $r->subtask?->name ?? $r->task?->name ?? '—' }}
+                                    @if($r->subtask)<span class="text-[9px] uppercase tracking-wide text-indigo-500">· subtask</span>@endif
+                                </div>
                                 <div class="text-[11px] text-slate-500 truncate">
                                     {{ $r->task?->workflow?->project?->name ?? '—' }} · {{ $r->requester?->name }} requested
                                 </div>

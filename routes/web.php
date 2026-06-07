@@ -153,5 +153,6 @@ Route::middleware('auth')->group(function () {
         Route::patch('{subtask}',          [SubtaskController::class, 'update'])->name('update');
         Route::delete('{subtask}',         [SubtaskController::class, 'destroy'])->name('destroy');
         Route::post('{subtask}/complete',  [SubtaskController::class, 'complete'])->name('complete');
+        Route::post('{subtask}/case-requests', [TaskCaseRequestController::class, 'storeForSubtask'])->name('case-requests.store');
     });
 });

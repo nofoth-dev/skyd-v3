@@ -73,7 +73,8 @@
         ? $assignees->pluck('id')->all()
         : null;
 
-    $mainRows = WorkflowTask::with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests', 'reworkedFrom.tsr'])
+    $mainRows = WorkflowTask::withCount('subtasks')
+        ->with(['workflow.project.client', 'tsr', 'assignee', 'caseRequests', 'reworkedFrom.tsr'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
         ->when($showAll && $allowedAssigneeIds !== null, fn($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
         ->when($showAll && $allowedAssigneeIds === null, fn($q) => $q->whereNotNull('assigned_to'))
@@ -91,6 +92,7 @@
                 'id'                     => $t->id,
                 'row_key'                => 't' . $t->id,
                 'is_subtask'             => false,
+                'has_subtasks'           => ($t->subtasks_count ?? 0) > 0,
                 'parent_id'              => null,
                 'parent_name'            => null,
                 'reworked_from_name'     => $t->reworkedFrom?->tsr?->name ?? $t->reworkedFrom?->name,
@@ -136,7 +138,7 @@
     // (e.g., the PM owns the phase, the engineer owns one of its deliverables)
     // — those rows would never surface without this second query. LOD/area
     // come from the parent project; case/method come from the parent task.
-    $subRows = Subtask::with(['parent.workflow.project.client', 'parent.tsr', 'tsr', 'assignee'])
+    $subRows = Subtask::with(['parent.workflow.project.client', 'parent.tsr', 'tsr', 'assignee', 'caseRequests', 'reworkedFrom:id,name'])
         ->when(! $showAll && $selectedUserId, fn($q) => $q->where('assigned_to', $selectedUserId))
         ->when($showAll && $allowedAssigneeIds !== null, fn($q) => $q->whereIn('assigned_to', $allowedAssigneeIds))
         ->when($showAll && $allowedAssigneeIds === null, fn($q) => $q->whereNotNull('assigned_to'))
@@ -144,7 +146,8 @@
         ->orderBy('id')
         ->get()
         ->map(function (Subtask $s) use ($factor) {
-            $parent  = $s->parent;
+            $parent     = $s->parent;
+            $subPending = $s->caseRequests->firstWhere('status', 'pending');
             $project = $parent?->workflow?->project;
             $lodAreaFactor = $parent ? $factor->complexityMultiplier($parent) : 1.0;
             // Subtask's slice of the parent's real-effort base, in the same
@@ -160,7 +163,8 @@
                 'is_subtask'             => true,
                 'parent_id'              => $parent?->id,
                 'parent_name'            => $parent?->tsr?->name ?? $parent?->name,
-                'reworked_from_name'     => null,
+                'reworked_from_name'     => $s->reworkedFrom?->name,
+                'reworked_from_id'       => $s->reworked_from_id,
                 'status'                 => $s->status,
                 'employee_status'        => $s->employee_status,
                 'client'                 => $project?->client?->name,
@@ -169,9 +173,9 @@
                 'method'                 => $s->tsr?->method ?? $parent?->tsr?->method,
                 'lod'                    => $project?->lod,
                 'area'                   => $project?->area,
-                'case'                   => $parent?->case,
-                'pending_to_case'        => null,
-                'pending_reason'         => null,
+                'case'                   => $s->case ?? 'Normal',
+                'pending_to_case'        => $subPending?->to_case,
+                'pending_reason'         => $subPending?->reason,
                 'assigned_date'          => optional($s->assigned_date)?->format('Y-m-d'),
                 'queue_order'            => null,
                 'expected_hours'         => $s->expected_hours,
@@ -545,7 +549,21 @@
                                  read-only text (the request flow lives on the parent row). --}}
                             <td class="px-2 py-1.5">
                                 <template x-if="row.is_subtask">
-                                    <span class="text-xs text-slate-500" x-text="row.case ?? '—'"></span>
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="text-xs text-slate-500" x-text="row.case ?? '—'"></span>
+                                        <template x-if="row.pending_to_case">
+                                            <a href="{{ route('approvals.page') }}"
+                                               :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
+                                               class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
+                                                pending: <span x-text="row.pending_to_case"></span>
+                                            </a>
+                                        </template>
+                                        {{-- The assignee requests edit/redesign on just this subtask.
+                                             Hidden for rework subtasks and locked rows. --}}
+                                        <template x-if="!row.pending_to_case && !row.reworked_from_id && row.status !== 'locked' && String(row.assignee_id) === String({{ (int) $me?->id }})">
+                                            <button @click="openRequest(row, true)" class="text-[10px] text-indigo-600 hover:underline">request</button>
+                                        </template>
+                                    </div>
                                 </template>
                                 <template x-if="!row.is_subtask">
                                 @if($canEditCaseDirectly)
@@ -590,11 +608,16 @@
                                                 pending: <span x-text="row.pending_to_case"></span>
                                             </span>
                                         </template>
-                                        <template x-if="!row.pending_to_case">
+                                        {{-- Request on the phase only when it has NO subtasks; with
+                                             subtasks, edit/redesign is requested per-subtask row. --}}
+                                        <template x-if="!row.pending_to_case && !row.has_subtasks">
                                             <button @click="openRequest(row)"
                                                     class="text-[10px] text-indigo-600 hover:underline">
                                                 request
                                             </button>
+                                        </template>
+                                        <template x-if="!row.pending_to_case && row.has_subtasks">
+                                            <span class="text-[10px] text-slate-400" title="This phase has subtasks — request an edit/redesign on a specific subtask row.">per subtask</span>
                                         </template>
                                     </div>
                                 @endif
@@ -979,28 +1002,35 @@
                     .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
             },
 
-            // Case-request modal state
+            // Case-request modal state. Targets a main task OR a single subtask
+            // (a phase with subtasks requests per-subtask).
             reqOpen: false,
             reqTask: null,
+            reqIsSubtask: false,
             reqDraft: { to_case: '', reason: '' },
             reqError: '',
             reqBusy: false,
 
-            openRequest(row) {
-                this.reqTask  = row;
-                this.reqDraft = { to_case: '', reason: '' };
-                this.reqError = '';
-                this.reqOpen  = true;
+            openRequest(row, isSubtask = false) {
+                this.reqTask      = row;
+                this.reqIsSubtask = isSubtask;
+                this.reqDraft     = { to_case: '', reason: '' };
+                this.reqError     = '';
+                this.reqOpen      = true;
             },
             closeRequest() {
-                this.reqOpen  = false;
-                this.reqTask  = null;
-                this.reqError = '';
+                this.reqOpen      = false;
+                this.reqTask      = null;
+                this.reqIsSubtask = false;
+                this.reqError     = '';
             },
             async submitRequest() {
                 this.reqError = ''; this.reqBusy = true;
                 try {
-                    const res = await fetch(`/tasks/${this.reqTask.id}/case-requests`, {
+                    const url = this.reqIsSubtask
+                        ? `/subtasks/${this.reqTask.id}/case-requests`
+                        : `/tasks/${this.reqTask.id}/case-requests`;
+                    const res = await fetch(url, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content },
                         body: JSON.stringify(this.reqDraft),

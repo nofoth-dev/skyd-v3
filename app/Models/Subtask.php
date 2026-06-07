@@ -19,12 +19,14 @@ class Subtask extends Model
     protected $fillable = [
         'task_id',
         'tsr_id',
+        'reworked_from_id',
         'assigned_to',
         'name',
         'description',
         'order',
         'status',
         'status_before_hold',
+        'case',
         'employee_status',
         'assigned_date',
         'expected_hours',
@@ -114,6 +116,27 @@ class Subtask extends Model
     }
 
     /**
+     * The original subtask this row is a rework of (set when an edit/redesign
+     * request on a subtask is approved). Null for ordinary subtasks.
+     */
+    public function reworkedFrom(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reworked_from_id');
+    }
+
+    /** Rework subtasks spawned off this one (inverse of {@see reworkedFrom}). */
+    public function reworks()
+    {
+        return $this->hasMany(self::class, 'reworked_from_id');
+    }
+
+    /** Case-change requests filed against this subtask. */
+    public function caseRequests()
+    {
+        return $this->hasMany(TaskCaseRequest::class, 'subtask_id')->latest();
+    }
+
+    /**
      * Move a locked subtask to open + ping its assignee. Used both when the
      * parent phase opens and when a catalog reparent lands a subtask under
      * an already-active parent.
@@ -179,7 +202,12 @@ class Subtask extends Model
         $parent = WorkflowTask::find($taskId);
         if (! $parent) return;
 
+        // Only the ORIGINAL subtasks share the parent's K equally. Rework
+        // subtasks (reworked_from_id set) are extra re-do work whose hours are
+        // a case-scaled slice fixed at approval time — exclude them so they
+        // neither dilute the split nor get their explicit hours overwritten.
         $subs = static::where('task_id', $taskId)
+            ->whereNull('reworked_from_id')
             ->orderBy('order')->orderBy('id')->get();
 
         if ($subs->isEmpty()) return;

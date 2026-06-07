@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Subtask;
 use App\Models\TaskCaseRequest;
 use App\Models\User;
 use App\Models\WorkflowTask;
@@ -63,18 +64,70 @@ class TaskCaseRequestController extends Controller
         return response()->json($req->load('task.workflow.project', 'requester'), 201);
     }
 
+    /**
+     * Engineer requests an edit/redesign on a single SUBTASK (used when the
+     * phase has subtasks — the request is per-subtask, not whole-phase).
+     * Approval spawns a rework subtask. {@see TaskCaseRequest::approve}.
+     */
+    public function storeForSubtask(Request $request, Subtask $subtask): JsonResponse
+    {
+        $user = Auth::user();
+
+        if ($subtask->assigned_to !== $user->id && ! $user->hasRole('admin', 'pm')) {
+            return response()->json(['message' => 'You can only request changes on subtasks assigned to you.'], 403);
+        }
+
+        // A rework subtask can't itself be reworked (no rework-of-a-rework).
+        if ($subtask->reworked_from_id !== null) {
+            return response()->json(['message' => 'This subtask is already a rework — re-do it directly.'], 422);
+        }
+
+        // One pending request per subtask.
+        if ($subtask->caseRequests()->where('status', 'pending')->exists()) {
+            return response()->json(['message' => 'There is already a pending request on this subtask.'], 422);
+        }
+
+        $data = $request->validate([
+            'to_case' => ['required', Rule::in(['edit', 'redesign'])],
+            'reason'  => ['required', 'string', 'min:5', 'max:2000'],
+        ]);
+
+        $req = TaskCaseRequest::create([
+            'task_id'      => $subtask->task_id,
+            'subtask_id'   => $subtask->id,
+            'requested_by' => $user->id,
+            'from_case'    => $subtask->case ?? 'Normal',
+            'to_case'      => $data['to_case'],
+            'reason'       => $data['reason'],
+            'status'       => 'pending',
+        ]);
+
+        $reviewers = User::query()
+            ->where('id', '!=', $user->id)
+            ->where(function ($q) {
+                $q->whereIn('role', ['admin', 'pm'])
+                  ->orWhereHas('secondaryRoles', fn ($r) => $r->whereIn('role', ['admin', 'pm']));
+            })
+            ->get();
+        if ($reviewers->isNotEmpty()) {
+            Notification::send($reviewers, new CaseRequestCreatedNotification($req->load('task.workflow.project', 'subtask', 'requester')));
+        }
+
+        return response()->json($req->load('task.workflow.project', 'subtask', 'requester'), 201);
+    }
+
     public function index(): JsonResponse
     {
         $this->authorizeReviewer();
 
         $pending = TaskCaseRequest::query()
-            ->with(['task.workflow.project.client', 'task.tsr', 'requester'])
+            ->with(['task.workflow.project.client', 'task.tsr', 'subtask', 'requester'])
             ->where('status', 'pending')
             ->orderBy('created_at')
             ->get();
 
         $recent = TaskCaseRequest::query()
-            ->with(['task.workflow.project.client', 'requester', 'reviewer'])
+            ->with(['task.workflow.project.client', 'subtask', 'requester', 'reviewer'])
             ->whereIn('status', ['approved', 'rejected'])
             ->latest('reviewed_at')
             ->limit(20)

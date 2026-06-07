@@ -172,6 +172,80 @@ test('a rework of a rework is rejected', function () {
     expect(fn () => $second->approve($admin))->toThrow(DomainException::class);
 });
 
+// ============================================================
+// Subtask-level edit/redesign → spawns a rework SUBTASK
+// ============================================================
+test('approving a subtask edit spawns a rework subtask with case-scaled hours; originals untouched', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario(['status' => 'in_progress']);
+    $phase = $workflow->tasks()->first(); // K = 100
+
+    $sa = App\Models\Subtask::create(['task_id' => $phase->id, 'name' => 'Sub A', 'order' => 0, 'status' => 'done', 'assigned_to' => $engineer->id]);
+    $sb = App\Models\Subtask::create(['task_id' => $phase->id, 'name' => 'Sub B', 'order' => 1, 'status' => 'done', 'assigned_to' => $engineer->id]);
+    expect((float) $sa->fresh()->expected_hours)->toBe(50.0); // 100 / 2
+
+    $before = App\Models\Subtask::count();
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $phase->id, 'subtask_id' => $sa->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'edit', 'reason' => 'redo this room', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    // A rework subtask was added; the two originals keep their 50h slices.
+    expect(App\Models\Subtask::count())->toBe($before + 1);
+    expect($sa->fresh()->status)->toBe('done')
+        ->and((float) $sa->fresh()->expected_hours)->toBe(50.0)
+        ->and((float) $sb->fresh()->expected_hours)->toBe(50.0);
+
+    $rework = App\Models\Subtask::find($req->fresh()->created_subtask_id);
+    expect($rework)->not->toBeNull()
+        ->and($rework->case)->toBe('edit')
+        ->and($rework->reworked_from_id)->toBe($sa->id)
+        ->and($rework->assigned_to)->toBe($engineer->id)
+        ->and($rework->status)->toBe('open')
+        ->and($rework->name)->toBe('Sub A (edit)')
+        // 50 × 0.27 (edit) = 13.5 — extra re-do work, not part of the K split.
+        ->and((float) $rework->expected_hours)->toBe(13.5);
+
+    expect($req->fresh()->status)->toBe('approved')
+        ->and($req->fresh()->created_subtask_id)->toBe($rework->id);
+});
+
+test('approving a subtask rework reopens a done phase', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario(['status' => 'done']);
+    $phase = $workflow->tasks()->first();
+    $sa = App\Models\Subtask::create(['task_id' => $phase->id, 'name' => 'Sub A', 'order' => 0, 'status' => 'done', 'assigned_to' => $engineer->id]);
+
+    $req = TaskCaseRequest::create([
+        'task_id' => $phase->id, 'subtask_id' => $sa->id, 'requested_by' => $engineer->id,
+        'from_case' => 'Normal', 'to_case' => 'redesign', 'reason' => 'client reopened this room', 'status' => 'pending',
+    ]);
+    $req->approve($admin);
+
+    expect($phase->fresh()->status)->toBe('in_progress');
+    $rework = App\Models\Subtask::find($req->fresh()->created_subtask_id);
+    expect((float) $rework->expected_hours)->toBe(round(100 * 0.79, 2)); // 1 sub → 100h slice × redesign
+});
+
+test('engineer files a subtask edit request over HTTP; a rework subtask cannot be reworked', function () {
+    ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin] = reworkScenario(['status' => 'in_progress']);
+    $phase = $workflow->tasks()->first();
+    $sa = App\Models\Subtask::create(['task_id' => $phase->id, 'name' => 'Sub A', 'order' => 0, 'status' => 'open', 'assigned_to' => $engineer->id]);
+
+    $this->actingAs($engineer)
+        ->postJson("/subtasks/{$sa->id}/case-requests", ['to_case' => 'edit', 'reason' => 'needs a tweak'])
+        ->assertCreated();
+
+    $req = TaskCaseRequest::where('subtask_id', $sa->id)->firstOrFail();
+    $req->approve($admin);
+    $rework = App\Models\Subtask::find($req->fresh()->created_subtask_id);
+
+    // A rework subtask can't itself be reworked (no rework-of-a-rework).
+    $this->actingAs($engineer)
+        ->postJson("/subtasks/{$rework->id}/case-requests", ['to_case' => 'edit', 'reason' => 'again please'])
+        ->assertStatus(422);
+});
+
 test('a rework whose TSR has catalog subtasks lands in_progress with open subtasks', function () {
     ['workflow' => $workflow, 'engineer' => $engineer, 'admin' => $admin, 'tsr' => $tsr] = reworkScenario();
 
