@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Subtask;
 use App\Models\WorkflowTask;
 
 class FactorCalculator
@@ -132,6 +133,39 @@ class FactorCalculator
         return (float) ($task->expected_hours ?? 0)
              * $this->caseFactor($task->case ?? 'Normal')
              * $this->complexityMultiplier($task);
+    }
+
+    /**
+     * Actual-effort hours for a SUBTASK (no per-engineer factor), mirroring
+     * {@see actualHoursRaw} but sourced from the parent phase:
+     *   - parent has TSR actual_hours → (its sliced share) × case × priority × complexity
+     *   - otherwise (fallback)        → the subtask's K slice × case × complexity
+     *     (the slice already folds in priority).
+     * case is the SUBTASK's own (a rework subtask carries edit/redesign);
+     * complexity + priority come from the parent's project (ops/Resp parents
+     * get complexity 1.0 — see {@see complexityMultiplier}).
+     */
+    public function actualHoursRawForSubtask(Subtask $sub): float
+    {
+        $parent = $sub->parent;
+        if (! $parent) {
+            return 0.0;
+        }
+
+        $caseF      = $this->caseFactor($sub->case ?? 'Normal');
+        $complexity = $this->complexityMultiplier($parent);
+        $slice      = (float) ($sub->expected_hours ?? 0);
+
+        $parentActualBase = $this->actualBaseHours($parent);
+        $parentK          = (float) ($parent->expected_hours ?? 0);
+
+        if ($parentActualBase !== null && $parentK > 0) {
+            $priorityF     = $this->priorityFactor($parent->workflow?->project?->priority ?? 'standard');
+            $subActualBase = $parentActualBase * ($slice / $parentK);
+            return $subActualBase * $caseF * $priorityF * $complexity;
+        }
+
+        return $slice * $caseF * $complexity;
     }
 
     /**

@@ -191,13 +191,22 @@
                 // case_factor = case alone for the K fallback.
                 'client_factor'          => round($factor->caseFactor($s->case ?? 'Normal') * $factor->priorityFactor($project?->priority ?? 'standard'), 4),
                 'case_factor'            => round($factor->caseFactor($s->case ?? 'Normal'), 4),
-                // Subtasks share their parent's P/Q/S/T chain — they don't
-                // own those values themselves.
-                'client_expected_finish' => null,
-                'actual_expected_finish' => null,
-                'manual_override_finish' => null,
-                'delay_working_days'     => null,
-                'delay_to_task_ratio'    => null,
+                // Subtasks now carry their OWN P/Q/R/S (scheduled in the
+                // assignee's merged queue). T is derived live, same as tasks.
+                'client_expected_finish' => optional($s->client_expected_finish)?->format('Y-m-d H:i'),
+                'actual_expected_finish' => optional($s->actual_expected_finish)?->format('Y-m-d H:i'),
+                'manual_override_finish' => optional($s->manual_override_finish)?->format('Y-m-d H:i'),
+                'delay_working_days'     => $s->delay_working_days,
+                'delay_to_task_ratio'    => (function () use ($s, $parent) {
+                    $method = $s->tsr?->method ?? $parent?->tsr?->method;
+                    if ($method === 'Client Meeting' || ! $s->manual_override_finish
+                        || ! $s->actual_expected_finish || (float) $s->expected_hours <= 0) {
+                        return null;
+                    }
+                    $perDay   = (int) config('scheduling.workday_end_hour') - (int) config('scheduling.workday_start_hour');
+                    $diffDays = ($s->manual_override_finish->getTimestamp() - $s->actual_expected_finish->getTimestamp()) / 86400.0;
+                    return round($diffDays * $perDay / (float) $s->expected_hours, 4);
+                })(),
                 'assignee_id'            => $s->assigned_to,
                 'assignee'               => $s->assignee?->name,
                 'assignee_role'          => $s->assignee?->role,
@@ -669,7 +678,8 @@
                                                :value="row.manual_override_finish ? row.manual_override_finish.replace(' ', 'T') : ''"
                                                @change="row.manual_override_finish = $event.target.value.replace('T',' '); save(row, 'manual_override_finish')">
                                     </template>
-                                    <span x-show="row.is_subtask" class="text-xs text-slate-400">—</span>
+                                    {{-- Subtask R is edited on project-detail; read-only here. --}}
+                                    <span x-show="row.is_subtask" class="text-xs text-slate-500 tabular-nums" x-text="row.manual_override_finish ?? '—'"></span>
                                 @else
                                     <span class="text-xs text-slate-500 tabular-nums" x-text="row.manual_override_finish ?? '—'"></span>
                                 @endif

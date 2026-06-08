@@ -393,6 +393,43 @@ test('assigning an engineer auto-stamps the assigned date (task + subtask)', fun
     expect($sub->fresh()->assigned_date)->not->toBeNull();
 });
 
+// ============================================================
+// CASE 11: subtasks are fully scheduled (P/Q/S) in the assignee's queue.
+// ============================================================
+test('an assigned subtask gets its own P/Q/S', function () {
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $eng      = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $tsr      = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 16, 'case' => 'Normal']);
+    $phase    = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'case' => 'Normal', 'status' => 'in_progress']);
+
+    // One subtask → slice = 16h. Assigned Mon 2026-05-04.
+    $sub = Subtask::create(['task_id' => $phase->id, 'name' => 's', 'order' => 0, 'status' => 'open', 'assigned_to' => $eng->id, 'assigned_date' => '2026-05-04']);
+
+    $sub->refresh();
+    // P = Mon 09:00 + 16 working hours = Tue 17:00.
+    expect($sub->client_expected_finish?->toDateTimeString())->toBe('2026-05-05 17:00:00');
+    // Actual h fallback = 16 × Normal × neutral complexity = 16 → Q = Tue 17:00.
+    expect($sub->actual_expected_finish?->toDateTimeString())->toBe('2026-05-05 17:00:00');
+    expect($sub->delay_working_days)->toBe(0);
+});
+
+test('completing a subtask auto-stamps R (actual delivery)', function () {
+    $admin    = User::create(['name' => 'A', 'email' => 'a_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'admin']);
+    $eng      = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr      = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 16, 'case' => 'Normal']);
+    $phase    = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'case' => 'Normal', 'status' => 'in_progress']);
+    $sub      = Subtask::create(['task_id' => $phase->id, 'name' => 's', 'order' => 0, 'status' => 'open', 'assigned_to' => $eng->id, 'assigned_date' => '2026-05-04']);
+
+    expect($sub->fresh()->manual_override_finish)->toBeNull();
+    $this->actingAs($admin)->postJson("/subtasks/{$sub->id}/complete")->assertOk();
+    expect($sub->fresh()->manual_override_finish)->not->toBeNull();
+});
+
 test('completing a subtask does NOT auto-complete the phase while siblings remain', function () {
     $admin = User::create([
         'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',

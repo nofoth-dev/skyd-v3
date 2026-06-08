@@ -106,6 +106,9 @@ class SubtaskController extends Controller
             // Admin/PM set the subtask's case (edit/redesign) directly — there's
             // no engineer request flow anymore.
             'case'            => ['sometimes', Rule::in(['Normal', 'edit', 'redesign'])],
+            // R (actual delivery) — subtasks are scheduled now, so admin/PM can
+            // override it; the saved hook recomputes the assignee chain.
+            'manual_override_finish' => ['nullable', 'date'],
             'employee_status' => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
         ]);
 
@@ -127,11 +130,22 @@ class SubtaskController extends Controller
             throw new AuthorizationException('Only admin/PM can mark subtasks done.');
         }
 
+        // Auto-stamp R (actual delivery) on completion unless already set, so
+        // S/T reflect the real finish — mirrors WorkflowTask::complete(). The
+        // saved hook then recomputes the assignee's chain.
         $subtask->update([
-            'status'       => 'done',
-            'started_at'   => $subtask->started_at ?? now(),
-            'completed_at' => now(),
+            'status'                 => 'done',
+            'started_at'             => $subtask->started_at ?? now(),
+            'completed_at'           => now(),
+            'manual_override_finish' => $subtask->manual_override_finish ?? now(),
         ]);
+
+        // The completed subtask now settles in its assignee's chain — recompute
+        // so everything after it shifts (explicit in case R was pre-set and the
+        // saved hook's watched-field check didn't fire).
+        if ($subtask->assigned_to) {
+            \App\Services\TaskScheduler::fromConfig()->recomputeAssigneeQueue((int) $subtask->assigned_to);
+        }
 
         // When this was the LAST pending subtask, auto-close the parent phase:
         // WorkflowTask::complete() stamps R (actual delivery), recomputes S/T,

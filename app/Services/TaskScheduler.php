@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Subtask;
 use App\Models\WorkflowTask;
 use Carbon\CarbonImmutable;
 
@@ -185,23 +186,123 @@ class TaskScheduler
         $this->calendar = WorkingHoursCalendar::forUser($userId);
 
         try {
-            WorkflowTask::query()
+            // The engineer's queue is a MERGED list of their leaf tasks AND
+            // subtasks — a phase that owns subtasks is unassigned (a container),
+            // so its subtasks carry the real work and chain alongside any leaf
+            // tasks. Settled rows stay in the ORDER (their R||Q advances the
+            // chain) but are never rewritten — their schedule is history.
+            $tasks = WorkflowTask::query()
                 ->with(['tsr', 'workflow.project.client'])
                 ->where('assigned_to', $userId)
-                // Don't rewrite P/Q/S on already-settled tasks — their schedule
-                // is history. A later factor / holiday / leave change must not
-                // mutate the recorded delay of work that's already delivered.
-                // Open tasks still chain off a done predecessor's persisted R||Q
-                // (previousAssigneeTask reads it directly, no status filter).
-                ->whereNotIn('status', ['done', 'skipped'])
-                ->orderByRaw('COALESCE(queue_order, ?) ASC', [PHP_INT_MAX])
-                ->orderBy('assigned_date')
-                ->orderBy('id')
+                ->whereDoesntHave('subtasks')
                 ->get()
-                ->each(fn (WorkflowTask $t) => $this->recompute($t));
+                ->map(fn (WorkflowTask $t) => [
+                    'm' => $t, 'sub' => false,
+                    'qo' => $t->queue_order, 'date' => $t->assigned_date?->format('Y-m-d'), 'id' => $t->id,
+                ]);
+
+            $subs = Subtask::query()
+                ->with(['parent.tsr', 'parent.workflow.project.client'])
+                ->where('assigned_to', $userId)
+                ->get()
+                ->map(fn (Subtask $s) => [
+                    'm' => $s, 'sub' => true,
+                    'qo' => null, 'date' => $s->assigned_date?->format('Y-m-d'), 'id' => $s->id,
+                ]);
+
+            // Ordering mirrors the legacy task rule (queue_order NULLS LAST,
+            // assigned_date, id); subtasks (no queue_order) fall in by date,
+            // after a same-date task.
+            $items = $tasks->concat($subs)->sort(function ($a, $b) {
+                $qa = $a['qo'] ?? PHP_INT_MAX;
+                $qb = $b['qo'] ?? PHP_INT_MAX;
+                if ($qa !== $qb) return $qa <=> $qb;
+                $da = $a['date'] ?? '9999-12-31';
+                $db = $b['date'] ?? '9999-12-31';
+                if ($da !== $db) return strcmp($da, $db);
+                if ($a['sub'] !== $b['sub']) return $a['sub'] ? 1 : -1;
+                return $a['id'] <=> $b['id'];
+            })->values();
+
+            $prevFinish = null;
+            foreach ($items as $it) {
+                $m = $it['m'];
+
+                if (in_array($m->status, ['done', 'skipped'], true)) {
+                    // A finished item anchors the next one at its ACTUAL finish:
+                    // R (manual delivery) → completed_at (when it was closed) →
+                    // Q (last estimate). So work chains off real completion times.
+                    $prevFinish = $m->manual_override_finish ?: $m->completed_at ?: $m->actual_expected_finish ?: $prevFinish;
+                    continue;
+                }
+
+                $hours = (float) ($m->expected_hours ?? 0);
+                if ($it['sub']) {
+                    $parent = $m->parent;
+                    $isResp = ($parent?->tsr?->method) === 'Resp';
+                    $actual = $this->factor->actualHoursRawForSubtask($m)
+                            * (float) ($parent?->employee_hours_factor ?? 1);
+                } else {
+                    $isResp = ($m->tsr?->method) === 'Resp';
+                    $actual = $this->factor->actualHoursRaw($m)
+                            * (float) ($m->employee_hours_factor ?? 1);
+                }
+
+                $p = $this->computeClientExpected($m->assigned_date, $hours);
+                $q = $this->computeEmployeeExpected($m->assigned_date, $prevFinish, $isResp, $actual);
+
+                $m->client_expected_finish = $p;
+                $m->actual_expected_finish = $q;
+                $m->delay_working_days     = $this->computeDelayDays($p, $m->manual_override_finish, $q);
+                $m->saveQuietly();
+
+                $prevFinish = $m->manual_override_finish ?: $q ?: $prevFinish;
+            }
         } finally {
             $this->calendar = $previousCalendar;
         }
+    }
+
+    // --- Chain primitives (shared by tasks + subtasks in the merged queue) ---
+
+    /** P: assigned_date (snapped to start hour) + `$hours` working hours. */
+    private function computeClientExpected($assignedDate, float $hours): ?CarbonImmutable
+    {
+        if (! $assignedDate || $hours <= 0) {
+            return null;
+        }
+        $start = CarbonImmutable::parse($assignedDate)->setTime($this->calendar->startHour, 0);
+        return $this->calendar->addWorkingHours($start, $hours);
+    }
+
+    /** Q: from $prevFinish (or evaluation_start), floored at assigned_date, + actual hours. */
+    private function computeEmployeeExpected($assignedDate, $prevFinish, bool $isResp, float $actualHours): CarbonImmutable
+    {
+        $start = CarbonImmutable::parse($prevFinish ?: config('scheduling.evaluation_start'));
+
+        if ($assignedDate) {
+            $assignedStart = CarbonImmutable::parse($assignedDate)->setTime($this->calendar->startHour, 0);
+            if ($assignedStart->greaterThan($start)) {
+                $start = $assignedStart;
+            }
+        }
+
+        if ($isResp) {
+            return $this->calendar->snap($start);
+        }
+
+        $hours = round($actualHours, 2);
+        return $hours <= 0 ? $this->calendar->snap($start) : $this->calendar->addWorkingHours($start, $hours);
+    }
+
+    /** S: working days between P and (R || Q). */
+    private function computeDelayDays(?CarbonImmutable $p, $r, ?CarbonImmutable $q): ?int
+    {
+        $actual = $r ?: $q;
+        if (! $p || ! $actual) {
+            return null;
+        }
+        return $this->calendar->workingDaysBetween($p, CarbonImmutable::parse($actual));
     }
 
     /**

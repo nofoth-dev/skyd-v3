@@ -30,17 +30,24 @@ class Subtask extends Model
         'employee_status',
         'assigned_date',
         'expected_hours',
+        'client_expected_finish',
+        'actual_expected_finish',
+        'manual_override_finish',
+        'delay_working_days',
         'opened_at',
         'started_at',
         'completed_at',
     ];
 
     protected $casts = [
-        'assigned_date'  => 'date',
-        'expected_hours' => 'decimal:2',
-        'opened_at'      => 'datetime',
-        'started_at'     => 'datetime',
-        'completed_at'   => 'datetime',
+        'assigned_date'          => 'date',
+        'expected_hours'         => 'decimal:2',
+        'client_expected_finish' => 'datetime',
+        'actual_expected_finish' => 'datetime',
+        'manual_override_finish' => 'datetime',
+        'opened_at'              => 'datetime',
+        'started_at'             => 'datetime',
+        'completed_at'           => 'datetime',
     ];
 
     protected static function booted(): void
@@ -106,14 +113,23 @@ class Subtask extends Model
                 $sub->notifyNewlyAssigned();
             }
 
-            $watched = ['assigned_to', 'assigned_date', 'expected_hours'];
-            if (! array_intersect($watched, $changes)) {
+            // On INSERT getChanges() is empty even though everything was just
+            // persisted, so let a freshly-created assigned subtask through too
+            // (mirrors WorkflowTask) — otherwise it would never get its P/Q/S.
+            $watched = ['assigned_to', 'assigned_date', 'expected_hours', 'manual_override_finish'];
+            if (! $sub->wasRecentlyCreated && ! array_intersect($watched, $changes)) {
                 return;
             }
-            // The scheduler runs on WorkflowTask records today; subtasks reuse
-            // the same calendar/helper. Queue recompute by assignee.
+            // Subtasks chain into their assignee's merged queue, so recompute it
+            // (P/Q/S for this subtask + everything after it). On reassignment,
+            // the old assignee's chain has a hole — recompute both.
+            $scheduler = TaskScheduler::fromConfig();
+            $old = $sub->getOriginal('assigned_to');
+            if ($old && (int) $old !== (int) $sub->assigned_to) {
+                $scheduler->recomputeAssigneeQueue((int) $old);
+            }
             if ($sub->assigned_to) {
-                TaskScheduler::fromConfig()->recomputeAssigneeQueue($sub->assigned_to);
+                $scheduler->recomputeAssigneeQueue($sub->assigned_to);
             }
         });
     }

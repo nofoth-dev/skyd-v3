@@ -116,11 +116,17 @@
                         'tsr_id'             => $s->tsr_id !== null ? (string) $s->tsr_id : '',
                         'tsr_name'           => $s->tsr?->name,
                         'method'             => $s->tsr?->method ?? $t->tsr?->method,
+                        'assigned_date'      => optional($s->assigned_date)->format('Y-m-d'),
                         'expected_hours'     => $s->expected_hours === null ? null : (float) $s->expected_hours,
                         'actual_base'        => $subActualBase,
                         'client_factor'      => round($factor->caseFactor($s->case ?? 'Normal') * $factor->priorityFactor($project->priority ?? 'standard'), 4),
                         'case_factor'        => round($factor->caseFactor($s->case ?? 'Normal'), 4),
                         'employee_hours_factor' => (float) ($t->employee_hours_factor ?? 1),
+                        // Subtasks are scheduled now — carry their own P/Q/R/S.
+                        'client_expected_finish' => optional($s->client_expected_finish)->format('Y-m-d H:i'),
+                        'actual_expected_finish' => optional($s->actual_expected_finish)->format('Y-m-d H:i'),
+                        'manual_override_finish' => optional($s->manual_override_finish)->format('Y-m-d H:i'),
+                        'delay_working_days'     => $s->delay_working_days,
                     ];
                 })->values()->all(),
             ];
@@ -968,8 +974,14 @@
                                     <th class="px-3 py-2 text-left">Workflow</th>
                                     <th class="px-3 py-2 text-left">My status</th>
                                     <th class="px-3 py-2 text-left">Assignee</th>
+                                    <th class="px-3 py-2 text-left">Assigned</th>
                                     <th class="px-3 py-2 text-right" title="Client h = the subtask's slice of the phase's billed hours (TSR × priority).">Client h</th>
-                                    <th class="px-3 py-2 text-right" title="Actual h = Client h × case × LOD × area × employee factor. Reflects edit/redesign effort.">Actual h</th>
+                                    <th class="px-3 py-2 text-right" title="Actual h = Client h × case × LOD × area × employee factor.">Actual h</th>
+                                    <th class="px-3 py-2 text-left">Client expec.</th>
+                                    <th class="px-3 py-2 text-left">Expected</th>
+                                    <th class="px-3 py-2 text-left">R · Override</th>
+                                    <th class="px-3 py-2 text-right" title="Delay to client: working days between P and (R || Q).">S · Delay (client)</th>
+                                    <th class="px-3 py-2 text-right" title="Delay to task: (R − Q) calendar days × workday hours ÷ Client h.">T · Delay (task)</th>
                                     <th class="px-3 py-2 w-24"></th>
                                 </tr>
                             </thead>
@@ -1061,6 +1073,15 @@
                                                 <span class="text-slate-600" x-text="sub.assignee_name ?? '—'"></span>
                                             @endif
                                         </td>
+                                        {{-- Assigned (J): the subtask's start date — drives P. --}}
+                                        <td class="px-3 py-1.5">
+                                            @if($canManageWorkflowStatus)
+                                                <input type="date" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded text-[12px] focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                       x-model="sub.assigned_date" @change="saveSub(sub, 'assigned_date')">
+                                            @else
+                                                <span class="text-slate-500 text-[12px] tabular-nums" x-text="sub.assigned_date ?? '—'"></span>
+                                            @endif
+                                        </td>
                                         {{-- Client h: the subtask's slice of the phase's billed hours. --}}
                                         <td class="px-3 py-1.5 text-right tabular-nums">
                                             <span x-text="sub.expected_hours ?? '—'"></span>
@@ -1073,6 +1094,27 @@
                                             </template>
                                             <span x-show="actualHours(sub) === null" class="text-slate-400">—</span>
                                         </td>
+                                        {{-- P: client expected (computed) --}}
+                                        <td class="px-3 py-1.5 text-slate-500 text-[12px] tabular-nums" x-text="sub.client_expected_finish ?? '—'"></td>
+                                        {{-- Q: engineer-actual expected (computed) --}}
+                                        <td class="px-3 py-1.5 text-[12px] tabular-nums" x-text="sub.actual_expected_finish ?? '—'"></td>
+                                        {{-- R: manual override (admin/PM); auto-stamps on completion --}}
+                                        <td class="px-3 py-1.5">
+                                            @if($canManageWorkflowStatus)
+                                                <input type="datetime-local" class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded text-[11px] w-40 focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
+                                                       :value="sub.manual_override_finish ? sub.manual_override_finish.replace(' ', 'T') : ''"
+                                                       @change="sub.manual_override_finish = $event.target.value.replace('T',' '); saveSub(sub, 'manual_override_finish')">
+                                            @else
+                                                <span class="text-slate-400 text-[12px]" x-text="sub.manual_override_finish ?? '—'"></span>
+                                            @endif
+                                        </td>
+                                        {{-- S: delay to client (working days) --}}
+                                        <td class="px-3 py-1.5 text-right tabular-nums">
+                                            <span x-show="sub.delay_working_days !== null && sub.delay_working_days !== undefined" x-text="formatDelayDays(sub.delay_working_days)"></span>
+                                            <span x-show="sub.delay_working_days === null || sub.delay_working_days === undefined" class="text-slate-400">—</span>
+                                        </td>
+                                        {{-- T: delay to task (live ratio) --}}
+                                        <td class="px-3 py-1.5 text-right tabular-nums" x-text="formatPct(computeDelayToTask(sub))"></td>
                                         <td class="px-3 py-1.5 text-right">
                                             @if($canManageWorkflowStatus)
                                                 <button x-show="sub.status !== 'done'" @click="completeSubtask(sub)"
@@ -1627,9 +1669,11 @@
                             : (body.message || `HTTP ${res.status}`);
                         throw new Error(detail);
                     }
-                    // Case drives Actual h / KPI (server-computed) — reload so the
-                    // row reflects the recomputed values, not a stale factor.
-                    if (field === 'case') location.reload();
+                    // These drive server-computed values (Actual h / KPI, or the
+                    // P/Q/S chain) — reload so the row reflects them, not stale data.
+                    if (['case', 'assigned_to', 'assigned_date', 'manual_override_finish'].includes(field)) {
+                        location.reload();
+                    }
                 } catch (e) {
                     toast(e.message, "error");
                     // Reload so the dropdown re-syncs to the last persisted value.
