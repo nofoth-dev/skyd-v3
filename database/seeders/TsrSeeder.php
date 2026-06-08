@@ -109,7 +109,7 @@ class TsrSeeder extends Seeder
                 'Combine & subm.',
             ]],
 
-            ['2nd Payment',         'waterfall', 0,  null],
+            ['2nd Payment',         'accounting', 0,  null],
             ['ARCH ARCHIVING',      'waterfall', 40, 2],
             ['BIM',                 'waterfall', 40, 24],
 
@@ -167,7 +167,7 @@ class TsrSeeder extends Seeder
             ['Add SH.D (1)',            'waterfall', 64,  16],
             ['Land SH.D',               'waterfall', 160, 24],
             ['MEP - M.Bath Modificatin','waterfall', 40,  1],
-            ['3ird Payment',            null,        0,   null],
+            ['3ird Payment',            'accounting', 0,   null],
 
             // Interior submission / delivery phase
             ['Int Subm.', 'waterfall', 40, null, [

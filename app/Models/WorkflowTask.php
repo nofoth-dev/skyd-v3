@@ -177,6 +177,21 @@ class WorkflowTask extends Model
                 }
             }
 
+            // Accounting work (TSR method 'accounting' — e.g. 2nd/3ird Payment)
+            // belongs to the accountant: auto-assign it on creation when it has
+            // no owner. saveQuietly here; the create's `saved` hook then notifies
+            // the accountant and schedules it.
+            if ($task->assigned_to === null && strcasecmp((string) optional(Tsr::find($task->tsr_id))->method, 'accounting') === 0) {
+                $acct = User::where('role', 'accountant')
+                    ->orWhereHas('secondaryRoles', fn ($q) => $q->where('role', 'accountant'))
+                    ->first();
+                if ($acct) {
+                    $task->assigned_to   = $acct->id;
+                    $task->assigned_date = $task->assigned_date ?: now()->toDateString();
+                    $task->saveQuietly();
+                }
+            }
+
             // A workflow that's already past `pending` won't re-run
             // Workflow::start(). Without this, a task appended mid-workflow
             // sits forever in `locked` even when nothing is gating it.
@@ -448,15 +463,16 @@ class WorkflowTask extends Model
      * Payment-related tasks (instalment follow-ups, contract milestones)
      * need the accountant in the loop so they chase the money and record
      * the receipt on /payments-page when it lands. Matches by TSR name
-     * containing "payment" (case-insensitive) OR TSR method = 'Finance'
-     * (which covers Won Contract / Won Tender / Upgrade Contract etc.).
+     * containing "payment" (case-insensitive) OR TSR method = 'Finance' /
+     * 'accounting' (Finance covers Won Contract / Won Tender / Upgrade
+     * Contract; accounting covers the payment-milestone TSRs).
      */
     public function isFinancialTask(): bool
     {
         $tsr = $this->tsr ?? $this->tsr()->first();
         if (! $tsr) return false;
 
-        if (strcasecmp((string) $tsr->method, 'Finance') === 0) {
+        if (in_array(strtolower((string) $tsr->method), ['finance', 'accounting'], true)) {
             return true;
         }
         return str_contains(strtolower((string) $tsr->name), 'payment');

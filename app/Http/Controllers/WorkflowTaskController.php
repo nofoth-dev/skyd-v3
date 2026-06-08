@@ -58,16 +58,16 @@ class WorkflowTaskController extends Controller
         $user = \App\Models\User::with('secondaryRoles')->find($assigneeId);
         if (! $user) return;
 
-        // Payment-method tasks: accountant is allowed and natural.
+        // Finance / accounting tasks: the accountant is allowed and natural.
         $tsr = $tsrId ? Tsr::find($tsrId) : null;
-        $isFinance = $tsr && strcasecmp((string) $tsr->method, 'Finance') === 0;
-        $allowed = $isFinance
+        $isAccountantTask = $tsr && in_array(strtolower((string) $tsr->method), ['finance', 'accounting'], true);
+        $allowed = $isAccountantTask
             ? ['engineer', 'freelancer', 'pm', 'admin', 'accountant']
             : ['engineer', 'freelancer', 'pm', 'admin'];
 
         if (! $user->hasRole(...$allowed)) {
             throw \Illuminate\Validation\ValidationException::withMessages([
-                'assigned_to' => "{$user->name} ({$user->role}) can't own a workflow task. Pick an engineer, freelancer or PM" . ($isFinance ? ' (or accountant for Finance-method tasks)' : '') . '.',
+                'assigned_to' => "{$user->name} ({$user->role}) can't own a workflow task. Pick an engineer, freelancer or PM" . ($isAccountantTask ? ' (or accountant for finance/accounting tasks)' : '') . '.',
             ]);
         }
     }

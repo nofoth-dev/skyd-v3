@@ -430,6 +430,22 @@ test('completing a subtask auto-stamps R (actual delivery)', function () {
     expect($sub->fresh()->manual_override_finish)->not->toBeNull();
 });
 
+// ============================================================
+// CASE 12: accounting-method tasks (2nd/3ird Payment) go to the accountant.
+// ============================================================
+test('an accounting-method task auto-assigns to the accountant + is financial', function () {
+    $acct     = User::create(['name' => 'Acc', 'email' => 'acc_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'accountant']);
+    $client   = ClientModel::create(['name' => 'C']);
+    $project  = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr      = Tsr::create(['name' => '2nd Payment', 'kind' => 'main', 'method' => 'accounting', 'expect_hours' => 0, 'case' => 'Normal']);
+
+    $task = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => '2nd Payment', 'tsr_id' => $tsr->id, 'case' => 'Normal']);
+
+    expect($task->fresh()->assigned_to)->toBe($acct->id)
+        ->and($task->fresh()->isFinancialTask())->toBeTrue();
+});
+
 test('completing a subtask does NOT auto-complete the phase while siblings remain', function () {
     $admin = User::create([
         'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',

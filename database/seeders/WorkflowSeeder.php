@@ -39,6 +39,7 @@ class WorkflowSeeder extends Seeder
         $sirine    = $users->get('sirine@skyd.om');
         $rayan     = $users->get('rayan@skyd.om');
         $layla     = $users->get('layla@skyd.om');
+        $accountant = $users->first(fn (User $u) => $u->role === 'accountant');
         $engineers = collect([$eman, $khadija, $mahmoud, $sirine, $rayan, $layla])->filter()->values();
 
         $byTemplate = [
@@ -65,7 +66,7 @@ class WorkflowSeeder extends Seeder
 
             $workflow = $template->applyToProject($project);
 
-            $this->assignTasks($workflow, $project, $pm, $engineers);
+            $this->assignTasks($workflow, $project, $pm, $engineers, $accountant);
 
             // The Nile Townhouse demo gets a pending case-change request so the
             // /approvals page has something to render for admin/PM users.
@@ -85,7 +86,7 @@ class WorkflowSeeder extends Seeder
      * "Moodboard" labels). Everything else round-robins across the engineers
      * starting from the project id so each project gets a different lead.
      */
-    private function assignTasks(Workflow $workflow, Project $project, ?User $pm, $engineers): void
+    private function assignTasks(Workflow $workflow, Project $project, ?User $pm, $engineers, ?User $accountant = null): void
     {
         $base   = $project->start_date?->format('Y-m-d') ?? now()->format('Y-m-d');
         $tasks  = $workflow->tasks()->with('tsr')->orderBy('order')->get();
@@ -110,6 +111,12 @@ class WorkflowSeeder extends Seeder
                         'assigned_to' => $engineers[($i + $j + $rotate) % max($engineers->count(), 1)]?->id,
                     ]);
                 }
+                continue;
+            }
+
+            // Accounting work (2nd/3ird Payment) goes to the accountant.
+            if (strcasecmp($task->tsr?->method ?? '', 'accounting') === 0 && $accountant) {
+                $task->update(['assigned_to' => $accountant->id, 'assigned_date' => $date]);
                 continue;
             }
 
