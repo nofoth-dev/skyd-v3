@@ -290,11 +290,6 @@
 
                 {{-- Footer hints --}}
                 <div class="mt-7 flex flex-col items-center gap-2.5 lift-in lift-in-3">
-                    <div class="flex items-center gap-2 text-xs text-slate-400">
-                        <svg class="h-3.5 w-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                        Seeded accounts use password
-                        <code class="px-1.5 py-0.5 bg-white/10 text-indigo-200 rounded font-mono text-[11px]">password</code>
-                    </div>
                     <div class="flex items-center gap-1.5 text-[10px] text-slate-500">
                         <kbd class="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300 font-mono">Tab</kbd>
                         to move
