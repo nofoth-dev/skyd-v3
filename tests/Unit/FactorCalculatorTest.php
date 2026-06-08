@@ -244,6 +244,23 @@ test('actualHours falls back to stored K × complexity when TSR.actual_hours is 
     expect($this->factor->actualHours($task))->toBe(46.0);
 });
 
+test('complexityMultiplier is 1.0 for ops / Resp tasks (LOD/area do not apply)', function () {
+    $ops  = Tsr::create(['name' => 'Ops',  'kind' => 'main', 'method' => 'ops',  'expect_hours' => 2, 'actual_hours' => 2, 'case' => 'Normal']);
+    $resp = Tsr::create(['name' => 'Resp', 'kind' => 'main', 'method' => 'Resp', 'expect_hours' => 4, 'actual_hours' => 4, 'case' => 'Normal']);
+    // LOD 400 (1.15) × area 600 (1.31) = 1.5065 for an ordinary task.
+    $opsTask  = makeTask(['lod' => '400', 'area' => 600], ['tsr_id' => $ops->id])->setRelation('tsr', $ops);
+    $respTask = makeTask(['lod' => '400', 'area' => 600], ['tsr_id' => $resp->id])->setRelation('tsr', $resp);
+    expect($this->factor->complexityMultiplier($opsTask))->toBe(1.0)
+        ->and($this->factor->complexityMultiplier($respTask))->toBe(1.0);
+});
+
+test('actualHours for an ops task ignores LOD/area (operational work is fixed)', function () {
+    // ops, actual_hours 2, LOD 400 (1.15) → stays 2, not 2.3.
+    $ops = Tsr::create(['name' => 'Ops', 'kind' => 'main', 'method' => 'ops', 'expect_hours' => 2, 'actual_hours' => 2, 'case' => 'Normal']);
+    $task = makeTask(['lod' => '400'], ['tsr_id' => $ops->id, 'case' => 'Normal'])->setRelation('tsr', $ops);
+    expect($this->factor->actualHours($task))->toBe(2.0);
+});
+
 test('actualHours fallback re-applies the case factor (Client h no longer carries it)', function () {
     // K holds base × priority only; the fallback must layer case back on so
     // Actual h still reflects edit/redesign. K=40, edit (0.27), LOD 400 (1.15):

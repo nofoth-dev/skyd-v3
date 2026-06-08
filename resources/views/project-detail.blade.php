@@ -1323,16 +1323,19 @@
             actualHours(row) {
                 if (row.method === 'Resp') return 0;
                 const ef = parseFloat(row.employee_hours_factor ?? 1) || 1;
+                // ops/Resp are fixed operational work — project LOD/area don't
+                // scale them (matches FactorCalculator::complexityMultiplier).
+                const la = (row.method === 'ops' || row.method === 'Resp') ? 1 : this.lodAreaFactor;
                 let base;
                 if (row.actual_base != null) {
                     // Real-effort base from the TSR × case·priority × LOD·area.
-                    base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * this.lodAreaFactor;
+                    base = parseFloat(row.actual_base) * (parseFloat(row.client_factor ?? 1) || 1) * la;
                 } else {
                     // Fallback: K × case × LOD·area. K carries priority but not
                     // case, so re-apply case here (matches FactorCalculator).
                     const k = parseFloat(row.expected_hours ?? 0);
                     if (!(k > 0)) return null;
-                    base = k * (parseFloat(row.case_factor ?? 1) || 1) * this.lodAreaFactor;
+                    base = k * (parseFloat(row.case_factor ?? 1) || 1) * la;
                 }
                 if (!(base > 0)) return null;
                 return Math.round(base * ef * 100) / 100;

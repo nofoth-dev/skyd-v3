@@ -49,9 +49,18 @@ class FactorCalculator
     /**
      * Extra multiplier applied on top of client hours to get the *actual*
      * effort the assignee will spend (column Q chain).
+     *
+     * Operational / responsibility work (TSR method `ops` or `Resp`) is fixed —
+     * it does NOT scale with the project's design complexity, so LOD and area
+     * don't apply and this returns 1.0 for those tasks.
      */
     public function complexityMultiplier(WorkflowTask $task): float
     {
+        $method = strtolower((string) ($task->tsr?->method ?? ''));
+        if (in_array($method, ['ops', 'resp'], true)) {
+            return 1.0;
+        }
+
         $project = $task->workflow?->project;
 
         return $this->lodFactor($project?->lod ?? config('factors.lod.baseline'))
