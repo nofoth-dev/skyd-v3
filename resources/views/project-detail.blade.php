@@ -1508,20 +1508,41 @@
              *
              * Empty eligibility list = no restriction → return all employees.
              */
+            tsrMethod(tsrId) {
+                if (!tsrId) return null;
+                const t = this.tsrs.find(x => String(x.id) === String(tsrId));
+                return t ? t.method : null;
+            },
+            // The roles that actually execute a task — the only people the
+            // assignee picker should offer. Managers (admin/pm/bd) don't do the
+            // work and shouldn't appear:
+            //   · accounting / finance TSRs → the accountant
+            //   · everything else          → engineers + freelancers
+            executorPoolFor(tsrId) {
+                const method = (this.tsrMethod(tsrId) || '').toLowerCase();
+                return (method === 'accounting' || method === 'finance')
+                    ? ['accountant']
+                    : ['engineer', 'freelancer'];
+            },
             eligibleFor(tsrId, keepAssignedId = null) {
+                // An explicit TSR eligibility list (tsr_user) wins and is shown
+                // verbatim — the admin deliberately picked those people. With no
+                // explicit list, fall back to the method's executor pool (NOT
+                // "everyone", which was the bug).
+                const allowed = tsrId ? this.tsrEligibility[String(tsrId)] : null;
                 let base;
-                if (!tsrId) {
-                    base = this.employees;
+                if (allowed && allowed.length) {
+                    base = this.employees.filter(u => allowed.includes(String(u.id)));
                 } else {
-                    const allowed = this.tsrEligibility[String(tsrId)];
-                    base = (!allowed || allowed.length === 0)
-                        ? this.employees
-                        : this.employees.filter(u => allowed.includes(String(u.id)));
+                    const pool = this.executorPoolFor(tsrId);
+                    base = this.employees.filter(u => pool.includes((u.role || '').toLowerCase()));
                 }
 
+                // Always keep the current assignee visible — even a legacy
+                // out-of-pool one — so the <select> never hides who's on the task.
                 if (keepAssignedId && !base.find(u => String(u.id) === String(keepAssignedId))) {
                     const current = this.employees.find(u => String(u.id) === String(keepAssignedId));
-                    if (current) base = [{ ...current, name: current.name + ' (not eligible)' }, ...base];
+                    if (current) base = [{ ...current, name: current.name + ' (current)' }, ...base];
                 }
                 return base;
             },
