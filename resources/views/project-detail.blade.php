@@ -1361,7 +1361,21 @@
             rows: initialRows.map(r => ({ ...r, _saving: false })),
             tsrs, employees, tsrEligibility, workflowId,
             lodAreaFactor: Number(lodAreaFactor) || 1,
-            view: 'diagram',
+            // Default to the editable table, not the read-only diagram — that's
+            // where the work happens. init() restores the user's last tab.
+            view: 'list',
+
+            // Persist the active tab across the full-page reloads that edits
+            // trigger (rework spawn, P/Q/S recompute) so saving a cell doesn't
+            // bounce the user back to a different tab. Per-workflow, per session.
+            init() {
+                const key = 'pd:view:' + this.workflowId;
+                try {
+                    const saved = sessionStorage.getItem(key);
+                    if (saved) this.view = saved;
+                    this.$watch('view', v => sessionStorage.setItem(key, v));
+                } catch (e) { /* storage unavailable — keep default */ }
+            },
 
             // Actual h = K × LOD × area × employee_factor. Method "Resp" is
             // a zero-time gate (handled in TaskScheduler), so the column
