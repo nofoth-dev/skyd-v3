@@ -31,10 +31,12 @@
     // updates with no JS edit.
     $caseFactors = config('factors.case', ['Normal' => 1.0, 'edit' => 0.27, 'redesign' => 0.79]);
 
-    // Anyone whose role list (primary + secondary) includes engineer or
-    // freelancer can be picked for a TSR. A PM who also wears the engineer
-    // hat shows up here exactly like a primary engineer.
-    $eligibleRoles = ['engineer', 'freelancer'];
+    // Candidates who can be made eligible for a TSR: the task executors
+    // (engineer / freelancer) plus accountants (for accounting / finance TSRs).
+    // A PM who also wears the engineer hat shows up here like a primary engineer.
+    // The eligibility modal filters this pool by the TSR's method client-side
+    // (accounting/finance → accountants; everything else → engineers/freelancers).
+    $eligibleRoles = ['engineer', 'freelancer', 'accountant'];
     $employees = User::with('secondaryRoles')
         ->where(function ($q) use ($eligibleRoles) {
             $q->whereIn('role', $eligibleRoles)
@@ -47,6 +49,8 @@
             'name'  => $u->name,
             // Show the combined role list so it's clear a PM has the engineer hat too.
             'role'  => implode(' · ', $u->roleList()),
+            // Lowercased role list — the modal filters the pool by TSR method.
+            'roles' => array_map('strtolower', $u->roleList()),
         ])
         ->values();
 @endphp
@@ -82,7 +86,7 @@
                 {{-- Subtask: pick the main TSR it sits under. Main: pick the method. --}}
                 <template x-if="draft.kind !== 'subtask'">
                     <select x-model="draft.method" class="text-sm border-slate-300 rounded-lg px-3 py-2">
-                        <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option>
+                        <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option><option>accounting</option>
                     </select>
                 </template>
                 <template x-if="draft.kind === 'subtask'">
@@ -122,7 +126,7 @@
                  class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
                 <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                     <div>
-                        <h3 class="text-base font-semibold">Eligible engineers</h3>
+                        <h3 class="text-base font-semibold" x-text="eligIsAccounting() ? 'Eligible accountants' : 'Eligible engineers'"></h3>
                         <p class="text-xs text-slate-500" x-text="eligTask?.name"></p>
                     </div>
                     <button @click="closeElig()" class="text-slate-400 hover:text-slate-700 p-1">
@@ -130,9 +134,11 @@
                     </button>
                 </div>
                 <div class="p-5">
-                    <p class="text-xs text-slate-500 mb-3">Pick the engineers qualified for this task type. When assigning this TSR on a project, only these names will appear in the Assignee dropdown. <strong>Leave empty</strong> to allow anyone.</p>
+                    <p class="text-xs text-slate-500 mb-3">
+                        <span x-text="eligIsAccounting() ? 'Pick the accountants qualified for this payment task type.' : 'Pick the engineers qualified for this task type.'"></span>
+                        When assigning this TSR on a project, only these names will appear in the Assignee dropdown. <strong>Leave empty</strong> to allow anyone in the role.</p>
                     <div class="max-h-72 overflow-y-auto space-y-1 -mx-1">
-                        <template x-for="u in employees" :key="u.id">
+                        <template x-for="u in eligCandidates()" :key="u.id">
                             <label class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-slate-50 cursor-pointer transition">
                                 <input type="checkbox" :value="u.id"
                                        :checked="eligSelected.includes(u.id)"
@@ -147,8 +153,8 @@
                                 </div>
                             </label>
                         </template>
-                        <template x-if="employees.length === 0">
-                            <div class="text-sm text-slate-400 text-center py-6">No engineers yet.</div>
+                        <template x-if="eligCandidates().length === 0">
+                            <div class="text-sm text-slate-400 text-center py-6" x-text="eligIsAccounting() ? 'No accountants yet.' : 'No engineers yet.'"></div>
                         </template>
                     </div>
                 </div>
@@ -236,7 +242,7 @@
                             <td class="px-3 py-1.5">
                                 <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
                                         x-model="row.method" @change="save(row, 'method')" :disabled="!canManage">
-                                    <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option>
+                                    <option>Resp</option><option>waterfall</option><option>agile</option><option>ops</option><option>Finance</option><option>accounting</option>
                                 </select>
                             </td>
                             <td class="px-3 py-1.5 text-right">
@@ -297,7 +303,8 @@
                                     <button @click="openElig(row)"
                                             class="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition">
                                         <template x-if="row.eligible_users.length === 0">
-                                            <span class="text-[10px] uppercase tracking-wide text-slate-500">all engineers</span>
+                                            <span class="text-[10px] uppercase tracking-wide text-slate-500"
+                                                  x-text="['accounting','finance'].includes(String(row.method ?? '').toLowerCase()) ? 'all accountants' : 'all engineers'"></span>
                                         </template>
                                         <template x-if="row.eligible_users.length > 0">
                                             <div class="flex items-center gap-1.5">
@@ -622,6 +629,21 @@
                 this.eligTask     = row;
                 this.eligSelected = [...(row.eligible_user_ids || [])];
                 this.eligOpen     = true;
+            },
+            // Accounting / finance TSRs are accountant work — the eligibility
+            // pool flips to accountants for them.
+            eligIsAccounting() {
+                const m = String(this.eligTask?.method ?? '').toLowerCase();
+                return m === 'accounting' || m === 'finance';
+            },
+            // The candidate pool for the currently-edited TSR, filtered by its
+            // method: accounting/finance → accountants; everything else →
+            // engineers + freelancers. Mirrors the project-detail assignee picker.
+            eligCandidates() {
+                const want = this.eligIsAccounting()
+                    ? ['accountant']
+                    : ['engineer', 'freelancer'];
+                return this.employees.filter(u => (u.roles || []).some(r => want.includes(r)));
             },
             closeElig() {
                 this.eligOpen = false; this.eligTask = null; this.eligSelected = [];

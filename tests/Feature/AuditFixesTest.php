@@ -108,3 +108,24 @@ test('#2 editing TSR expect_hours recomputes K on existing tasks', function () {
 
     expect((float) $task->fresh()->expected_hours)->toBe(200.0);
 });
+
+test("'accounting' is a selectable TSR method (create + edit accepted)", function () {
+    $admin = User::create(['name' => 'A', 'email' => 'a' . uniqid() . '@x.test', 'password' => bcrypt('x'), 'role' => 'admin']);
+
+    // Create a new accounting-method TSR through the controller.
+    $res = $this->actingAs($admin)->postJson('/tsrs', [
+        'name'         => 'Final Payment',
+        'kind'         => 'main',
+        'method'       => 'accounting',
+        'expect_hours' => 0,
+        'case'         => 'Normal',
+    ])->assertCreated();
+
+    $id = $res->json('id');
+    expect(Tsr::find($id)->method)->toBe('accounting');
+
+    // And re-pointing an existing TSR's method to accounting is accepted too.
+    $other = Tsr::create(['name' => 'X', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'factor' => 1.0, 'case' => 'Normal']);
+    $this->actingAs($admin)->patchJson("/tsrs/{$other->id}", ['method' => 'accounting'])->assertOk();
+    expect($other->fresh()->method)->toBe('accounting');
+});

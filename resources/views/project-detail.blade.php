@@ -34,7 +34,7 @@
                    * $factor->areaFactor($project->area ?? config('factors.area.baseline'));
 
     $tsrs      = Tsr::with('eligibleUsers:id')->orderBy('kind')->orderBy('name')->get(['id', 'name', 'kind', 'method', 'expect_hours']);
-    $employees = User::orderBy('name')->get(['id', 'name', 'role']);
+    $employees = User::with('secondaryRoles')->orderBy('name')->get(['id', 'name', 'role']);
     $templates = WorkflowTemplate::where('is_active', true)->withCount('tasks')->orderBy('name')->get();
 
     // Map of tsr_id (string) → array of eligible user_ids (strings).
@@ -135,9 +135,13 @@
     // Stringify user IDs too so option :value="u.id" produces a string
     // that matches row.assigned_to.
     $employees = $employees->map(fn ($u) => [
-        'id'   => (string) $u->id,
-        'name' => $u->name,
-        'role' => $u->role,
+        'id'    => (string) $u->id,
+        'name'  => $u->name,
+        'role'  => $u->role,
+        // Full role list (primary + secondary), lowercased — the assignee
+        // picker filters by this so a PM who also wears the engineer hat is
+        // pickable, matching the server's hasRole() check.
+        'roles' => array_map('strtolower', $u->roleList()),
     ]);
 
     $tsrs = $tsrs->map(fn ($t) => [
@@ -1535,7 +1539,7 @@
                     base = this.employees.filter(u => allowed.includes(String(u.id)));
                 } else {
                     const pool = this.executorPoolFor(tsrId);
-                    base = this.employees.filter(u => pool.includes((u.role || '').toLowerCase()));
+                    base = this.employees.filter(u => (u.roles || []).some(r => pool.includes(r)));
                 }
 
                 // Always keep the current assignee visible — even a legacy

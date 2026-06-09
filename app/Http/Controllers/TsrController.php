@@ -72,7 +72,7 @@ class TsrController extends Controller
         $data = $request->validate([
             'name'                => ['required', 'string', 'max:255'],
             'description'         => ['nullable', 'string'],
-            'method'              => ['nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'leave', 'Client Meeting'])],
+            'method'              => ['nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'accounting', 'leave', 'Client Meeting'])],
             'kind'                => ['sometimes', Rule::in(['main', 'subtask'])],
             'parent_tsr_id'       => ['nullable', 'integer', 'exists:tsrs,id'],
             'expect_hours'        => ['nullable', 'integer', 'min:0'],
@@ -129,7 +129,7 @@ class TsrController extends Controller
         $data = $request->validate([
             'name'                => ['sometimes', 'string', 'max:255'],
             'description'         => ['nullable', 'string'],
-            'method'              => ['sometimes', 'nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'leave', 'Client Meeting'])],
+            'method'              => ['sometimes', 'nullable', Rule::in(['Resp', 'waterfall', 'agile', 'ops', 'Finance', 'accounting', 'leave', 'Client Meeting'])],
             'kind'                => ['sometimes', Rule::in(['main', 'subtask'])],
             'parent_tsr_id'       => ['sometimes', 'nullable', 'integer', 'exists:tsrs,id'],
             'expect_hours'        => ['sometimes', 'nullable', 'integer', 'min:0'],
