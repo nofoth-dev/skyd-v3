@@ -17,6 +17,7 @@
         'actual_hours'        => $t->actual_hours,
         'factor'              => $t->factor,
         'case'                => $t->case,
+        'notification_cycle'  => $t->notification_cycle,
         'eligible_user_ids'   => $t->eligibleUsers->pluck('id')->map(fn ($id) => (int) $id)->values(),
         'eligible_users'      => $t->eligibleUsers->map(fn ($u) => [
             'id'   => (int) $u->id,
@@ -223,6 +224,7 @@
                             <span x-text="previewArea === -1 ? '—' : previewArea" class="tabular-nums"></span>
                         </th>
                         <th class="px-3 py-2.5 text-left">Case</th>
+                        <th class="px-3 py-2.5 text-right" title="Days between coordination reminders while a task built from this TSR sits open awaiting an admin/PM decision. Blank = no reminder. Set on the subtask rows when this phase is broken into subtasks.">Notif. cycle (d)</th>
                         <th class="px-3 py-2.5 text-left">Engineers</th>
                         <th class="px-3 py-2.5 w-12"></th>
                     </tr>
@@ -288,6 +290,20 @@
                                     <option>Normal</option><option>edit</option><option>redesign</option>
                                 </select>
                             </td>
+                            <td class="px-3 py-1.5 text-right">
+                                {{-- Coordination reminder cadence. When this phase is broken
+                                     into subtasks the cycle is carried per-subtask (the parent
+                                     is just a container), so swap the input for a hint. --}}
+                                <template x-if="!hasSubtasks(row)">
+                                    <input type="number" min="1" placeholder="—"
+                                           class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                           x-model.number="row.notification_cycle" @change="save(row, 'notification_cycle')" :disabled="!canManage">
+                                </template>
+                                <template x-if="hasSubtasks(row)">
+                                    <span class="text-[10px] uppercase tracking-wide text-slate-400"
+                                          title="This phase is broken into subtasks — set the cycle on each subtask row below.">set on subtasks</span>
+                                </template>
+                            </td>
                             <td class="px-3 py-1.5">
                                 {{-- If this main TSR has subtasks under it, the work is broken
                                      down and engineers are chosen on each subtask. The parent
@@ -348,7 +364,7 @@
                         </tr>
                     </template>
                     <tr x-show="mainRows().length === 0">
-                        <td colspan="11" class="py-10 text-center text-slate-400">No main TSRs yet — click <strong>+ New TSR</strong>.</td>
+                        <td colspan="12" class="py-10 text-center text-slate-400">No main TSRs yet — click <strong>+ New TSR</strong>.</td>
                     </tr>
                 </tbody>
             </table>
@@ -368,6 +384,7 @@
                         <th class="px-2 py-2.5 w-8" @if($canManageTsrs) title="Drag rows to reorder" @endif></th>
                         <th class="px-3 py-2.5 text-left">Name</th>
                         <th class="px-3 py-2.5 text-left" title="Which main TSR this subtask sits under — method/factor come from it.">Under (main TSR)</th>
+                        <th class="px-3 py-2.5 text-right" title="Days between coordination reminders while a subtask of this type sits open awaiting an admin/PM decision. Blank = no reminder.">Notif. cycle (d)</th>
                         <th class="px-3 py-2.5 text-left">Engineers</th>
                         <th class="px-3 py-2.5 w-32 text-right">Promote</th>
                         <th class="px-3 py-2.5 w-12"></th>
@@ -400,6 +417,11 @@
                                       :title="`Method inherited: ${mainRows().find(m => m.id === row.parent_tsr_id)?.method ?? '—'}`">
                                     method: <span x-text="mainRows().find(m => m.id === row.parent_tsr_id)?.method ?? '—'"></span>
                                 </span>
+                            </td>
+                            <td class="px-3 py-1.5 text-right">
+                                <input type="number" min="1" placeholder="—"
+                                       class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded w-16 text-right tabular-nums focus:bg-white focus:ring-1 focus:ring-indigo-400 focus:outline-none disabled:cursor-not-allowed"
+                                       x-model.number="row.notification_cycle" @change="save(row, 'notification_cycle')" :disabled="!canManage">
                             </td>
                             <td class="px-3 py-1.5">
                                 <button @click="openElig(row)"
@@ -444,7 +466,7 @@
                         </tr>
                     </template>
                     <tr x-show="subtaskRows().length === 0">
-                        <td colspan="6" class="py-10 text-center text-slate-400">No subtask TSRs yet — add one by setting <strong>Kind = Subtask</strong> when creating.</td>
+                        <td colspan="7" class="py-10 text-center text-slate-400">No subtask TSRs yet — add one by setting <strong>Kind = Subtask</strong> when creating.</td>
                     </tr>
                 </tbody>
             </table>

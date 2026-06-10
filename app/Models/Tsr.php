@@ -32,6 +32,12 @@ class Tsr extends Model
         'est_hours',
         'KPI',
         'case',
+        // Days between coordination reminders. Read by the /coordination page
+        // and the `coordination:notify-cycles` command — while a task built
+        // from this TSR sits open awaiting an admin/PM decision, the bell
+        // re-pings every `notification_cycle` days. Null = no reminder. The
+        // column predates this feature (added 2026_05_18, previously unused).
+        'notification_cycle',
     ];
 
     public function workflows(): HasMany

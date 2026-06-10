@@ -110,6 +110,8 @@ class SubtaskController extends Controller
             // override it; the saved hook recomputes the assignee chain.
             'manual_override_finish' => ['nullable', 'date'],
             'employee_status' => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
+            // Coordination "data sent" flag — manual, admin/PM only.
+            'coordination_sent' => ['sometimes', 'boolean'],
         ]);
 
         // Use the new tsr_id if one's in the payload, else the existing one

@@ -81,6 +81,7 @@ class TsrController extends Controller
             'est_hours'           => ['nullable', 'integer', 'min:0'],
             'KPI'                 => ['nullable', 'integer'],
             'case'                => ['sometimes', Rule::in(['Normal', 'edit', 'redesign'])],
+            'notification_cycle'  => ['nullable', 'integer', 'min:1'],
             'eligible_user_ids'   => ['sometimes', 'array'],
             'eligible_user_ids.*' => ['integer', 'exists:users,id'],
         ]);
@@ -138,6 +139,7 @@ class TsrController extends Controller
             'est_hours'           => ['nullable', 'integer', 'min:0'],
             'KPI'                 => ['nullable', 'integer'],
             'case'                => ['sometimes', Rule::in(['Normal', 'edit', 'redesign'])],
+            'notification_cycle'  => ['sometimes', 'nullable', 'integer', 'min:1'],
             'eligible_user_ids'   => ['sometimes', 'array'],
             'eligible_user_ids.*' => ['integer', 'exists:users,id'],
         ]);

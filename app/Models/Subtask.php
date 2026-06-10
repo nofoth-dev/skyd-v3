@@ -37,6 +37,11 @@ class Subtask extends Model
         'opened_at',
         'started_at',
         'completed_at',
+        // Coordination feature — see WorkflowTask. Manual "sent" flag + the
+        // recurring-reminder guard; both kept out of the `saved`-hook $watched
+        // list so they never trigger a reschedule.
+        'coordination_sent',
+        'coordination_notified_at',
     ];
 
     protected $casts = [
@@ -48,6 +53,8 @@ class Subtask extends Model
         'opened_at'              => 'datetime',
         'started_at'             => 'datetime',
         'completed_at'           => 'datetime',
+        'coordination_sent'      => 'boolean',
+        'coordination_notified_at' => 'datetime',
     ];
 
     protected static function booted(): void

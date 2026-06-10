@@ -3,6 +3,7 @@
 use App\Http\Controllers\AdHocTaskController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\CoordinationController;
 use App\Http\Controllers\EmployeeLeaveController;
 use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\HolidayController;
@@ -52,6 +53,9 @@ Route::middleware('auth')->group(function () {
     Route::view('/extras',        'extras')->name('extras.page');
     Route::get('/reports',         [ReportController::class, 'index'])->name('reports.page');
     Route::get('/reworks-page',    [ReworkController::class, 'index'])->name('reworks.page');
+    // Coordination board — admin/PM cross-project follow-up of the open task +
+    // next task per project (CoordinationController guards the role).
+    Route::get('/coordination',    [CoordinationController::class, 'index'])->name('coordination.page');
 
     // Holidays — admin-only firm-wide off-day catalog. Mutations recompute
     // every active engineer queue so existing tasks pick up the new mask

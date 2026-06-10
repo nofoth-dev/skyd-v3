@@ -47,6 +47,11 @@ class WorkflowTask extends Model
         'opened_at',
         'started_at',
         'completed_at',
+        // Coordination feature — manual "data sent to client/third party" flag
+        // and the recurring-reminder guard. Deliberately NOT in $scheduleFields
+        // below, so toggling them never triggers a P/Q/S recompute.
+        'coordination_sent',
+        'coordination_notified_at',
     ];
 
     protected $casts = [
@@ -59,6 +64,8 @@ class WorkflowTask extends Model
         'opened_at'              => 'datetime',
         'started_at'             => 'datetime',
         'completed_at'           => 'datetime',
+        'coordination_sent'      => 'boolean',
+        'coordination_notified_at' => 'datetime',
     ];
 
     /**

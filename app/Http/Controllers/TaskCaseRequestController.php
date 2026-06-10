@@ -142,6 +142,12 @@ class TaskCaseRequestController extends Controller
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
+        // Acting on the task (edit/redesign) IS the coordination decision —
+        // re-anchor its reminder cycle so the recurring nudge goes quiet for
+        // another full cycle. Quiet save: no scheduler/notification side-effects.
+        $task->coordination_notified_at = now();
+        $task->saveQuietly();
+
         return response()->json($req->fresh()->load('createdTask'), 201);
     }
 
@@ -171,6 +177,11 @@ class TaskCaseRequestController extends Controller
             $req->delete();
             return response()->json(['message' => $e->getMessage()], 422);
         }
+
+        // Acting on the subtask re-anchors its coordination reminder cycle so
+        // the recurring nudge pauses for another cycle. Quiet save — no hooks.
+        $subtask->coordination_notified_at = now();
+        $subtask->saveQuietly();
 
         return response()->json($req->fresh()->load('createdSubtask'), 201);
     }

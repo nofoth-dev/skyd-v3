@@ -182,6 +182,9 @@ class WorkflowTaskController extends Controller
             'employee_hours_factor'  => ['nullable', 'numeric', 'min:0'],
             'manual_override_finish' => ['nullable', 'date'],
             'employee_status'        => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
+            // Coordination "data sent to client/third party" flag — manual,
+            // admin/PM only (the engineer branch above can't reach here).
+            'coordination_sent'      => ['sometimes', 'boolean'],
         ]);
 
         // A phase that owns subtasks isn't assigned to one engineer — the work

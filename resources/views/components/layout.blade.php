@@ -67,6 +67,16 @@
         ];
     }
 
+    // Coordination — cross-project follow-up board (open task + next task per
+    // project, send flag, reminder cycle). Admin/PM only, like Reworks.
+    if ($me?->hasRole('admin', 'pm')) {
+        $nav[] = [
+            'label' => 'Coordination',
+            'route' => 'coordination.page',
+            'icon'  => 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
+        ];
+    }
+
     // Payment ledger — accountant's workspace; admin/PM see it for
     // oversight (read-only — they can't add or modify rows).
     if ($me?->canViewPayments()) {
@@ -438,6 +448,7 @@
                 if (k === 'payment_ready')          return '/payments-page';
                 if (k === 'task_ready_to_close')   return d.project_id ? `/projects-page/${d.project_id}` : '/sheet';
                 if (k === 'project_hold_expired')  return '/crm';
+                if (k === 'coordination_cycle_due') return '/coordination';
                 // Security pings (password reset by admin, user-delete
                 // cleanup notice) land on the bell only — no action page
                 // because there's nothing for the recipient to do beyond
@@ -473,6 +484,7 @@
                     payment_ready:         'Payment',
                     task_ready_to_close:   'Ready',
                     project_hold_expired:  'Hold',
+                    coordination_cycle_due:'Coord',
                     password_reset:        'Security',
                     user_deleted:          'Cleanup',
                 }[k] || 'Note';
@@ -490,6 +502,7 @@
                     payment_ready:         'bg-teal-100 text-teal-700',
                     task_ready_to_close:   'bg-violet-100 text-violet-700',
                     project_hold_expired:  'bg-amber-100 text-amber-700',
+                    coordination_cycle_due:'bg-indigo-100 text-indigo-700',
                     password_reset:        'bg-rose-100 text-rose-700',
                     user_deleted:          'bg-slate-100 text-slate-700',
                 }[k] || 'bg-slate-100 text-slate-600';
@@ -507,6 +520,7 @@
                     payment_ready:         'bg-teal-500',
                     task_ready_to_close:   'bg-violet-500',
                     project_hold_expired:  'bg-amber-500',
+                    coordination_cycle_due:'bg-indigo-500',
                     password_reset:        'bg-rose-500',
                     user_deleted:          'bg-slate-500',
                 }[k] || 'bg-indigo-500';
