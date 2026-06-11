@@ -42,6 +42,8 @@ class Subtask extends Model
         // list so they never trigger a reschedule.
         'coordination_sent',
         'coordination_notified_at',
+        // When the engineer marked this subtask done — the reminder cycle anchor.
+        'employee_done_at',
     ];
 
     protected $casts = [
@@ -55,6 +57,7 @@ class Subtask extends Model
         'completed_at'           => 'datetime',
         'coordination_sent'      => 'boolean',
         'coordination_notified_at' => 'datetime',
+        'employee_done_at'       => 'datetime',
     ];
 
     protected static function booted(): void
@@ -64,6 +67,17 @@ class Subtask extends Model
         static::saving(function (Subtask $sub) {
             if ($sub->assigned_to !== null && $sub->assigned_date === null) {
                 $sub->assigned_date = now()->toDateString();
+            }
+
+            // Stamp when the engineer marks this subtask done — the coordination
+            // reminder cycle counts from here (mirrors WorkflowTask). On reopen,
+            // clear BOTH anchors so a re-done starts a clean cycle (else a stale
+            // coordination_notified_at would pre-empt the fresh employee_done_at).
+            if ($sub->employee_status === 'done') {
+                $sub->employee_done_at ??= now();
+            } else {
+                $sub->employee_done_at = null;
+                $sub->coordination_notified_at = null;
             }
         });
 

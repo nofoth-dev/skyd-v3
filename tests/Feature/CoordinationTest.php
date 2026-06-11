@@ -50,6 +50,14 @@ function coordFixture(int $cycle = 2): array
     return compact('client', 'project', 'workflow', 'openTsr', 'nextTsr', 'a', 'b');
 }
 
+/** Count only the coordination reminders (ignore task_ready_to_close etc.). */
+function coordDueCount(User $u): int
+{
+    return $u->fresh()->notifications()
+        ->where('type', \App\Notifications\CoordinationCycleDueNotification::class)
+        ->count();
+}
+
 // ============================================================
 // Access guard
 // ============================================================
@@ -108,28 +116,57 @@ test('an engineer cannot flip coordination_sent', function () {
 // Recurring reminder command
 // ============================================================
 
-test('coordination:notify-cycles pings admin + pm when a cycle elapses, then re-anchors', function () {
+test('no reminder fires until the engineer marks the task done', function () {
+    $f = coordFixture(cycle: 2);
+    $admin = coordAdmin();
+    coordPm();
+
+    // Task open for ages, but the engineer hasn't finished (employee_status=to_do).
+    $f['a']->fresh()->forceFill(['opened_at' => Carbon::now()->subDays(30)])->saveQuietly();
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(0);
+
+    // Engineer marks done → the model stamps employee_done_at.
+    $f['a']->fresh()->update(['employee_status' => 'done']);
+    expect($f['a']->fresh()->employee_done_at)->not->toBeNull();
+
+    // Just finished → still inside the cycle, not due yet.
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(0);
+
+    // Age the engineer-done time past the cycle → now it fires.
+    $f['a']->fresh()->forceFill(['employee_done_at' => Carbon::now()->subDays(3)])->saveQuietly();
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(1);
+});
+
+test('coordination:notify-cycles pings admin + pm once the engineer-done cycle elapses, then re-anchors', function () {
     $f = coordFixture(cycle: 2);
     $admin = coordAdmin();
     $pm    = coordPm();
 
-    // Back-date the open task past one full cycle.
-    $f['a']->fresh()->forceFill(['opened_at' => Carbon::now()->subDays(5), 'coordination_notified_at' => null])->saveQuietly();
+    // Engineer finished 5 days ago; manager hasn't signed off. Quiet write so
+    // we set the anchor precisely (and skip the one-shot ready-to-close ping).
+    $f['a']->fresh()->forceFill([
+        'employee_status'          => 'done',
+        'employee_done_at'         => Carbon::now()->subDays(5),
+        'coordination_notified_at' => null,
+    ])->saveQuietly();
 
     $this->artisan('coordination:notify-cycles')->assertExitCode(0);
 
-    expect($admin->fresh()->notifications()->count())->toBe(1);
-    expect($pm->fresh()->notifications()->count())->toBe(1);
+    expect(coordDueCount($admin))->toBe(1);
+    expect(coordDueCount($pm))->toBe(1);
     expect($f['a']->fresh()->coordination_notified_at)->not->toBeNull();
 
     // Same-day re-run must not re-fire (anchor just moved to now).
     $this->artisan('coordination:notify-cycles')->assertExitCode(0);
-    expect($admin->fresh()->notifications()->count())->toBe(1);
+    expect(coordDueCount($admin))->toBe(1);
 
     // One more cycle later → it recurs.
     Carbon::setTestNow(Carbon::now()->addDays(3));
     $this->artisan('coordination:notify-cycles')->assertExitCode(0);
-    expect($admin->fresh()->notifications()->count())->toBe(2);
+    expect(coordDueCount($admin))->toBe(2);
     Carbon::setTestNow();
 });
 
@@ -137,12 +174,12 @@ test('a TSR with no notification_cycle never reminds', function () {
     $f = coordFixture(cycle: 2);
     $admin = coordAdmin();
 
-    // Strip the cycle and age the task — nothing should fire.
+    // Engineer done + aged, but no cycle on the TSR → nothing should fire.
     $f['openTsr']->update(['notification_cycle' => null]);
-    $f['a']->fresh()->forceFill(['opened_at' => Carbon::now()->subDays(30)])->saveQuietly();
+    $f['a']->fresh()->forceFill(['employee_status' => 'done', 'employee_done_at' => Carbon::now()->subDays(30)])->saveQuietly();
 
     $this->artisan('coordination:notify-cycles')->assertExitCode(0);
-    expect($admin->fresh()->notifications()->count())->toBe(0);
+    expect(coordDueCount($admin))->toBe(0);
 });
 
 test('a held project is excluded from reminders', function () {
@@ -150,10 +187,58 @@ test('a held project is excluded from reminders', function () {
     $admin = coordAdmin();
     coordPm();
 
-    $f['a']->fresh()->forceFill(['opened_at' => Carbon::now()->subDays(5)])->saveQuietly();
-    // Freeze the project (quiet — we only need the status, not the lock cascade).
+    // Engineer done + aged, but the project is frozen → excluded.
+    $f['a']->fresh()->forceFill(['employee_status' => 'done', 'employee_done_at' => Carbon::now()->subDays(5)])->saveQuietly();
     $f['project']->fresh()->forceFill(['status' => 'hold'])->saveQuietly();
 
     $this->artisan('coordination:notify-cycles')->assertExitCode(0);
-    expect($admin->fresh()->notifications()->count())->toBe(0);
+    expect(coordDueCount($admin))->toBe(0);
+});
+
+test('the model stamps and clears employee_done_at as employee_status changes', function () {
+    $f = coordFixture(cycle: 2);
+
+    $a = $f['a']->fresh();
+    expect($a->employee_done_at)->toBeNull();
+
+    $a->update(['employee_status' => 'done']);
+    expect($f['a']->fresh()->employee_done_at)->not->toBeNull();
+
+    // Flipping back to in_progress clears the anchor.
+    $f['a']->fresh()->update(['employee_status' => 'in_progress']);
+    expect($f['a']->fresh()->employee_done_at)->toBeNull();
+});
+
+test('a reopened-then-re-done unit waits a fresh cycle (no stale-anchor nag)', function () {
+    $f = coordFixture(cycle: 2);
+    $admin = coordAdmin();
+    coordPm();
+
+    // Engineer done a cycle ago → the command fires once and anchors notified_at.
+    $f['a']->fresh()->forceFill([
+        'employee_status'          => 'done',
+        'employee_done_at'         => Carbon::now()->subDays(5),
+        'coordination_notified_at' => null,
+    ])->saveQuietly();
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(1);
+    expect($f['a']->fresh()->coordination_notified_at)->not->toBeNull();
+
+    // Manager reopens in place → the saving hook must clear BOTH anchors.
+    $f['a']->fresh()->update(['employee_status' => 'in_progress']);
+    expect($f['a']->fresh()->employee_done_at)->toBeNull();
+    expect($f['a']->fresh()->coordination_notified_at)->toBeNull();
+
+    // Engineer re-marks done today → fresh anchor, no stale notified_at to win.
+    $f['a']->fresh()->update(['employee_status' => 'done']);
+
+    // Must NOT nag again the same day — the fresh cycle only just started.
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(1);
+
+    // After a full fresh cycle it nags again.
+    Carbon::setTestNow(Carbon::now()->addDays(3));
+    $this->artisan('coordination:notify-cycles')->assertExitCode(0);
+    expect(coordDueCount($admin))->toBe(2);
+    Carbon::setTestNow();
 });

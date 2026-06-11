@@ -52,6 +52,8 @@ class WorkflowTask extends Model
         // below, so toggling them never triggers a P/Q/S recompute.
         'coordination_sent',
         'coordination_notified_at',
+        // When the engineer marked their part done — the reminder cycle anchor.
+        'employee_done_at',
     ];
 
     protected $casts = [
@@ -66,6 +68,7 @@ class WorkflowTask extends Model
         'completed_at'           => 'datetime',
         'coordination_sent'      => 'boolean',
         'coordination_notified_at' => 'datetime',
+        'employee_done_at'       => 'datetime',
     ];
 
     /**
@@ -106,6 +109,23 @@ class WorkflowTask extends Model
         static::saving(function (WorkflowTask $task) {
             if ($task->assigned_to !== null && $task->assigned_date === null) {
                 $task->assigned_date = now()->toDateString();
+            }
+
+            // Stamp the moment the engineer marks their part done — the
+            // coordination reminder cycle counts from here (not from open time).
+            // Keep the first stamp across later saves; clear it if the task is
+            // reopened to a non-done employee status.
+            if ($task->employee_status === 'done') {
+                $task->employee_done_at ??= now();
+            } else {
+                // Reopened (or not yet done): drop BOTH reminder anchors so a
+                // later re-done starts a clean cycle. Clearing coordination_-
+                // notified_at too is essential — the command anchors on
+                // (coordination_notified_at ?? employee_done_at), so a stale
+                // notified-at from a previous done-cycle would otherwise pre-empt
+                // the fresh employee_done_at and nag managers prematurely.
+                $task->employee_done_at = null;
+                $task->coordination_notified_at = null;
             }
         });
 

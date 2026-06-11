@@ -111,8 +111,21 @@ class CoordinationController extends Controller
                 'notification_cycle'       => $cycle,
                 'opened_at'                => optional($unit->opened_at)->toIso8601String(),
                 'coordination_notified_at' => optional($unit->coordination_notified_at)->toIso8601String(),
+                // Engineer-side progress. The reminder cycle only runs once the
+                // engineer has marked done (ready=true), anchored on employee_done_at.
+                // A container phase whose subtasks are all settled but is still
+                // open (!assignable) is likewise awaiting the manager — count it
+                // ready so it floats up and doesn't show a misleading "working" badge.
+                'employee_status'          => $unit->employee_status,
+                'employee_done_at'         => optional($unit->employee_done_at)->toIso8601String(),
+                'ready'                    => $unit->employee_status === 'done' || ! $assignable,
             ]);
         }
+
+        // Ready-to-close units (engineer finished, awaiting a manager decision)
+        // float to the top — those are the ones the board exists to chase.
+        // sortByDesc is stable, so project-name order holds within each group.
+        $rows = $rows->sortByDesc('ready')->values();
 
         // Pool + eligibility for the inline assignee picker — same shape the
         // /tsr-page and project-detail pickers consume (id, display role, and

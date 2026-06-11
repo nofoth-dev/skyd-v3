@@ -64,11 +64,15 @@
                                 <span class="inline-block mt-0.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded-full"
                                       :class="row.status === 'in_progress' ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'"
                                       x-text="row.status"></span>
+                                <span class="inline-block mt-0.5 ml-1 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded-full"
+                                      :class="row.ready ? 'bg-amber-50 text-amber-700' : 'bg-slate-50 text-slate-500'"
+                                      :title="row.ready ? 'Engineer finished — awaiting your sign-off.' : 'Engineer still working.'"
+                                      x-text="row.ready ? 'eng ✓' : 'eng…'"></span>
                             </td>
 
-                            {{-- Cycle ring --}}
+                            {{-- Cycle ring — only runs once the engineer is done (ready). --}}
                             <td class="px-3 py-2 text-center">
-                                <template x-if="row.notification_cycle">
+                                <template x-if="row.notification_cycle && row.ready">
                                     <div class="inline-flex flex-col items-center" :title="cycleTitle(row)">
                                         <svg class="h-7 w-7 -rotate-90" viewBox="0 0 24 24">
                                             <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="3" class="text-slate-200"></circle>
@@ -78,6 +82,10 @@
                                         </svg>
                                         <span class="text-[10px] tabular-nums mt-0.5" :class="cycleColor(row)" x-text="cycleLabel(row)"></span>
                                     </div>
+                                </template>
+                                <template x-if="row.notification_cycle && !row.ready">
+                                    <span class="text-[10px] text-slate-400"
+                                          :title="`Reminder starts when the engineer marks this done, then every ${row.notification_cycle}d.`">waiting on eng.</span>
                                 </template>
                                 <template x-if="!row.notification_cycle">
                                     <span class="text-slate-300 text-xs" title="No notification cycle set on this TSR.">—</span>
@@ -195,11 +203,12 @@
             },
 
             // ----- Reminder cycle ring -----
-            // anchor = last reminder (or open time); fraction filled toward the
-            // next nudge. The command (coordination:notify-cycles) is the real
-            // trigger — this is the visual mirror.
+            // anchor = last reminder, else when the ENGINEER marked done; the
+            // fraction fills toward the next nudge. The command
+            // (coordination:notify-cycles) is the real trigger — this mirrors it.
+            // The ring only renders when row.ready, so a missing anchor means 0.
             cycleElapsedDays(row) {
-                const anchor = row.coordination_notified_at || row.opened_at;
+                const anchor = row.coordination_notified_at || row.employee_done_at;
                 if (!anchor) return 0;
                 const ms = Date.now() - new Date(anchor).getTime();
                 return ms / 86400000;
@@ -228,11 +237,11 @@
                 const cycle = Number(row.notification_cycle);
                 const elapsed = Math.floor(this.cycleElapsedDays(row));
                 return this.cycleIsDue(row)
-                    ? `Overdue — admin/PM are being reminded every ${cycle}d until this is approved, edited or redesigned.`
-                    : `${elapsed}d into a ${cycle}d reminder cycle.`;
+                    ? `Overdue — admin/PM are reminded every ${cycle}d (since the engineer finished) until this is approved, edited or redesigned.`
+                    : `${elapsed}d since the engineer finished · ${cycle}d reminder cycle.`;
             },
 
-            dueCount() { return this.rows.filter(r => r.notification_cycle && this.cycleIsDue(r)).length; },
+            dueCount() { return this.rows.filter(r => r.ready && r.notification_cycle && this.cycleIsDue(r)).length; },
             sentCount() { return this.rows.filter(r => r.coordination_sent).length; },
 
             // ----- Mutations (reuse existing endpoints) -----
