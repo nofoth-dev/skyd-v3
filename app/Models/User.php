@@ -112,9 +112,14 @@ class User extends Authenticatable
         return $this->role === 'admin';
     }
 
+    /**
+     * Create / edit / hold projects + inline CRM status edits. Business
+     * developer is intentionally NOT here — BD is read-only firm-wide and
+     * may only view projects/CRM (see ProjectController::authorizeReader).
+     */
     public function canManageProjects(): bool
     {
-        return $this->hasRole('admin', 'pm', 'business developer');
+        return $this->hasRole('admin', 'pm');
     }
 
     public function canEditTaskBudget(): bool

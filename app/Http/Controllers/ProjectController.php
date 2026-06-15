@@ -17,7 +17,7 @@ class ProjectController extends Controller
     private function authorizeManager(): void
     {
         if (! Auth::user()?->canManageProjects()) {
-            throw new AuthorizationException('Only admin, PM or business developer can manage projects.');
+            throw new AuthorizationException('Only admin or PM can manage projects.');
         }
     }
 

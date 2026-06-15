@@ -4,6 +4,7 @@
     use App\Models\WorkflowTemplate;
 
     // Mirrors ProjectController::authorizeManager — admin / PM only.
+    // BD is read-only here (view projects, no create/edit/delete).
     $canManageProjects = auth()->user()?->canManageProjects() ?? false;
 
     $clients = ClientModel::orderBy('name')->get(['id', 'name'])->map(fn ($c) => [
