@@ -75,6 +75,12 @@ class Subtask extends Model
             // coordination_notified_at would pre-empt the fresh employee_done_at).
             if ($sub->employee_status === 'done') {
                 $sub->employee_done_at ??= now();
+                // R (actual delivery) anchors here too so S/T compute the moment
+                // the engineer marks the subtask done (mirrors WorkflowTask).
+                // ??= preserves a manual R; SubtaskController::complete's own
+                // `?? now()` is then a no-op. manual_override_finish is a watched
+                // field, so this save recomputes the assignee's merged chain.
+                $sub->manual_override_finish ??= now();
             } else {
                 $sub->employee_done_at = null;
                 $sub->coordination_notified_at = null;

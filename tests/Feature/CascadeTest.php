@@ -290,6 +290,82 @@ test('changing manual_override_finish updates S', function () {
 });
 
 // ============================================================
+// CASE 8b: the engineer marking their part done auto-stamps R (actual
+//          delivery), so S (delay-to-client) and T (delay-to-task) compute
+//          immediately — managers see the delay before approving.
+// ============================================================
+test('engineer marking a task done auto-stamps R so S and T compute right away', function () {
+    $s = fullScenario();
+    $s['task']->update(['status' => 'open']);   // assignee can only touch an open task
+
+    $scheduler = \App\Services\TaskScheduler::fromConfig();
+    expect($s['task']->fresh()->manual_override_finish)->toBeNull();
+    expect($scheduler->delayToTaskRatio($s['task']->fresh()))->toBeNull(); // no R yet → T null
+
+    $this->actingAs($s['user'])
+        ->patchJson("/tasks/{$s['task']->id}", ['employee_status' => 'done'])
+        ->assertOk();
+
+    $fresh = $s['task']->fresh();
+    expect($fresh->manual_override_finish)->not->toBeNull();        // R auto-stamped
+    expect($fresh->delay_working_days)->not->toBeNull();            // S (delay-to-client)
+    expect($scheduler->delayToTaskRatio($fresh))->not->toBeNull();  // T (delay-to-task)
+});
+
+test('engineer marking a subtask done auto-stamps R so S and T inputs are ready', function () {
+    $eng     = User::create(['name' => 'E', 'email' => 'e_' . uniqid() . '@x.test', 'password' => 'x', 'role' => 'engineer']);
+    $client  = ClientModel::create(['name' => 'C']);
+    $project = Project::create(['client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $workflow= Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'in_progress']);
+    $tsr     = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 16, 'case' => 'Normal']);
+    $phase   = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'case' => 'Normal', 'status' => 'in_progress']);
+    $sub     = Subtask::create(['task_id' => $phase->id, 'name' => 's', 'order' => 0, 'status' => 'open', 'assigned_to' => $eng->id, 'assigned_date' => '2026-05-04']);
+
+    expect($sub->fresh()->manual_override_finish)->toBeNull();
+
+    $this->actingAs($eng)->patchJson("/subtasks/{$sub->id}", ['employee_status' => 'done'])->assertOk();
+
+    $fresh = $sub->fresh();
+    expect($fresh->manual_override_finish)->not->toBeNull();   // R auto-stamped
+    expect($fresh->delay_working_days)->not->toBeNull();       // S (delay-to-client)
+    // T is derived client-side on project-detail from R + Q + K — assert the
+    // three inputs computeDelayToTask() needs are all present.
+    expect($fresh->actual_expected_finish)->not->toBeNull();   // Q
+    expect((float) $fresh->expected_hours)->toBeGreaterThan(0); // K
+});
+
+// Marking done must NOT advance the workflow on its own — that stays the
+// admin/PM "Approve" gate. Approve then opens the next task and keeps the
+// R already anchored at the engineer-done moment (complete()'s ?? now() no-op).
+test('approve opens the next task and keeps the engineer-stamped R', function () {
+    $admin = User::create([
+        'name' => 'Adm', 'email' => 'adm_' . uniqid() . '@x.test',
+        'password' => 'x', 'role' => 'admin',
+    ]);
+    $s = fullScenario(['order' => 0, 'status' => 'open']);
+    $next = WorkflowTask::create([
+        'workflow_id' => $s['workflow']->id, 'name' => 'Next', 'tsr_id' => $s['tsr']->id,
+        'case' => 'Normal', 'order' => 1, 'status' => 'locked',
+        'assigned_to' => $s['user']->id, 'assigned_date' => '2026-05-20',
+    ]);
+
+    // Engineer marks done → R stamped, but the next task stays locked.
+    $this->actingAs($s['user'])
+        ->patchJson("/tasks/{$s['task']->id}", ['employee_status' => 'done'])->assertOk();
+    $rAfterDone = $s['task']->fresh()->manual_override_finish;
+    expect($rAfterDone)->not->toBeNull();
+    expect($next->fresh()->status)->toBe('locked');
+
+    // Admin clicks Approve (project-detail) → complete() opens the next task.
+    $this->actingAs($admin)->postJson("/tasks/{$s['task']->id}/complete")->assertOk();
+
+    expect($s['task']->fresh()->status)->toBe('done');
+    expect($next->fresh()->status)->toBe('open');   // cascade opened the next task
+    expect($s['task']->fresh()->manual_override_finish?->toDateTimeString())
+        ->toBe($rAfterDone?->toDateTimeString());   // R unmoved by approval
+});
+
+// ============================================================
 // CASE 9: completing the last subtask auto-closes the parent phase
 //          (admin/PM "approve" flow on project-detail), stamps R,
 //          and cascades to open the next phase.

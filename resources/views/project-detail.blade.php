@@ -1710,7 +1710,11 @@
                     }
                     // These drive server-computed values (Actual h / KPI, or the
                     // P/Q/S chain) — reload so the row reflects them, not stale data.
-                    if (['case', 'assigned_to', 'assigned_date', 'manual_override_finish'].includes(field)) {
+                    // Marking the subtask done now auto-stamps R server-side, so
+                    // reload too: S (delay-to-client) and T (delay-to-task) only
+                    // appear once that fresh R is back from the server.
+                    if (['case', 'assigned_to', 'assigned_date', 'manual_override_finish'].includes(field)
+                        || (field === 'employee_status' && sub.employee_status === 'done')) {
                         location.reload();
                     }
                 } catch (e) {

@@ -117,6 +117,14 @@ class WorkflowTask extends Model
             // reopened to a non-done employee status.
             if ($task->employee_status === 'done') {
                 $task->employee_done_at ??= now();
+                // R (actual delivery) anchors here too, so S (delay-to-client)
+                // and T (delay-to-task) compute the instant the engineer marks
+                // done — managers see the delay BEFORE approving. ??= so a
+                // manager's manual R is never clobbered; complete() later keeps
+                // this same R (its own `?? now()` is a no-op once set). Because
+                // manual_override_finish is a scheduleFields watcher, this save
+                // also recomputes the assignee chain (S persisted, T live).
+                $task->manual_override_finish ??= now();
             } else {
                 // Reopened (or not yet done): drop BOTH reminder anchors so a
                 // later re-done starts a clean cycle. Clearing coordination_-
