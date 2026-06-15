@@ -740,7 +740,7 @@
             },
             async remove(row) {
                 if (!this.canManage) return;
-                if (!confirm(`Delete TSR "${row.name}"?`)) return;
+                if (!await confirmAction({ title: 'Delete TSR', message: `Delete TSR "${row.name}"?`, confirmText: 'Delete' })) return;
                 const res = await fetch(`/tsrs/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
                 if (res.ok) this.rows = this.rows.filter(r => r.id !== row.id);
             },

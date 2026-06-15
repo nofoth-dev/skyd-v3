@@ -748,7 +748,7 @@
 
             async removeHoliday(h) {
                 if (!this.canManageHolidays) return;
-                if (!confirm(`Delete "${h.name}" (${h.pretty})? This reschedules every affected task.`)) return;
+                if (!await confirmAction({ title: 'Delete holiday', message: `Delete "${h.name}" (${h.pretty})? This reschedules every affected task.`, confirmText: 'Delete' })) return;
                 try {
                     const res = await fetch(`/holidays/${h.id}`, {
                         method: 'DELETE',
@@ -756,12 +756,12 @@
                     });
                     if (!res.ok) throw new Error('Delete failed.');
                     this.holidays = this.holidays.filter(x => x.id !== h.id);
-                } catch (e) { alert(e.message); }
+                } catch (e) { toast(e.message, 'error'); }
             },
 
             async removeLeave(lv) {
                 if (!this.canManageLeaves) return;
-                if (!confirm(`Delete ${lv.user_name}'s leave on ${lv.pretty}? This reschedules their queue.`)) return;
+                if (!await confirmAction({ title: 'Delete leave', message: `Delete ${lv.user_name}'s leave on ${lv.pretty}? This reschedules their queue.`, confirmText: 'Delete' })) return;
                 try {
                     const res = await fetch(`/employee-leaves/${lv.id}`, {
                         method: 'DELETE',
@@ -769,7 +769,7 @@
                     });
                     if (!res.ok) throw new Error('Delete failed.');
                     this.leaves = this.leaves.filter(x => x.id !== lv.id);
-                } catch (e) { alert(e.message); }
+                } catch (e) { toast(e.message, 'error'); }
             },
         };
     }

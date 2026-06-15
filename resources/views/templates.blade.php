@@ -668,7 +668,7 @@
             },
 
             async removeTemplate() {
-                if (!confirm(`Delete template "${this.selected.name}"?`)) return;
+                if (!await confirmAction({ title: 'Delete template', message: `Delete template "${this.selected.name}"?`, confirmText: 'Delete' })) return;
                 const res = await fetch(`/workflow-templates/${this.selected.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() }});
                 if (res.ok) {
                     this.templates = this.templates.filter(t => t.id !== this.selected.id);
@@ -715,7 +715,7 @@
             },
 
             async removeTask(task) {
-                if (!confirm(`Remove "${task.name}" from this template?`)) return;
+                if (!await confirmAction({ title: 'Remove task', message: `Remove "${task.name}" from this template?`, confirmText: 'Remove' })) return;
                 const res = await fetch(`/workflow-template-tasks/${task.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() }});
                 if (res.ok) {
                     this.selected.tasks = this.selected.tasks.filter(t => t.id !== task.id);

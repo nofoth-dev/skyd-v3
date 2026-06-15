@@ -157,7 +157,7 @@
                                 cancel() { this.draft = this.saved; this.editing = false; },
                                 deleting: false,
                                 async destroy() {
-                                    if (! confirm('Delete this request from history? This cannot be undone.')) return;
+                                    if (! await confirmAction({ title: 'Delete request', message: 'Delete this request from history? This cannot be undone.', confirmText: 'Delete' })) return;
                                     this.deleting = true;
                                     try {
                                         const res = await fetch(`/case-requests/{{ $r->id }}`, {

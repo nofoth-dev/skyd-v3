@@ -624,6 +624,95 @@
             setTimeout(close, type === 'error' ? 5500 : 3500);
         };
     })();
+
+    // ===== Global confirm dialog =====
+    // Promise-based replacement for native confirm(): a non-blocking, styled,
+    // keyboard-accessible modal (Esc cancels · Enter confirms · Tab traps).
+    // Every blade calls window.confirmAction(opts) and awaits a boolean —
+    // keep the API stable so we don't have to revisit every handler on a
+    // restyle. Destructive by default (rose); pass danger:false for neutral.
+    //   await confirmAction('Delete this?')                         → true/false
+    //   await confirmAction({ title, message, confirmText,
+    //                         cancelText, danger })                 → true/false
+    (function () {
+        function escapeHtml(s) {
+            const d = document.createElement('div');
+            d.textContent = String(s ?? '');
+            return d.innerHTML;
+        }
+        window.confirmAction = function (opts) {
+            if (typeof opts === 'string') opts = { message: opts };
+            opts = opts || {};
+            const title       = opts.title       ?? 'Are you sure?';
+            const message     = opts.message     ?? '';
+            const confirmText = opts.confirmText ?? 'Confirm';
+            const cancelText  = opts.cancelText  ?? 'Cancel';
+            const danger      = opts.danger !== false; // destructive unless told otherwise
+
+            const confirmBtn = danger
+                ? 'bg-rose-600 hover:bg-rose-700 focus:ring-rose-400'
+                : 'bg-indigo-600 hover:bg-indigo-700 focus:ring-indigo-400';
+
+            return new Promise((resolve) => {
+                const prevFocus = document.activeElement;
+                const overlay = document.createElement('div');
+                overlay.className = 'fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm opacity-0 transition-opacity duration-150';
+                overlay.setAttribute('role', 'dialog');
+                overlay.setAttribute('aria-modal', 'true');
+                overlay.innerHTML = `
+                    <div data-dialog class="w-full max-w-sm bg-white rounded-2xl shadow-xl ring-1 ring-slate-200 p-5 scale-95 transition-transform duration-150">
+                        <h2 class="text-base font-semibold text-slate-900">${escapeHtml(title)}</h2>
+                        ${message ? `<p class="mt-1.5 text-sm leading-snug text-slate-600">${escapeHtml(message)}</p>` : ''}
+                        <div class="mt-5 flex justify-end gap-2.5">
+                            <button type="button" data-cancel class="px-3.5 py-1.5 text-sm font-medium rounded-lg text-slate-700 bg-slate-100 hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-300 transition">${escapeHtml(cancelText)}</button>
+                            <button type="button" data-confirm class="px-3.5 py-1.5 text-sm font-semibold rounded-lg text-white ${confirmBtn} focus:outline-none focus:ring-2 transition">${escapeHtml(confirmText)}</button>
+                        </div>
+                    </div>`;
+                document.body.appendChild(overlay);
+
+                const dialog     = overlay.querySelector('[data-dialog]');
+                const btnConfirm = overlay.querySelector('[data-confirm]');
+                const btnCancel  = overlay.querySelector('[data-cancel]');
+
+                let done = false;
+                const close = (result) => {
+                    if (done) return;
+                    done = true;
+                    document.removeEventListener('keydown', onKey, true);
+                    overlay.classList.add('opacity-0');
+                    dialog.classList.add('scale-95');
+                    setTimeout(() => {
+                        overlay.remove();
+                        if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+                    }, 160);
+                    resolve(result);
+                };
+                const onKey = (e) => {
+                    if (e.key === 'Escape') { e.preventDefault(); close(false); }
+                    else if (e.key === 'Enter') { e.preventDefault(); close(true); }
+                    else if (e.key === 'Tab') {
+                        // Trap focus between the two buttons.
+                        const order = [btnCancel, btnConfirm];
+                        const idx = order.indexOf(document.activeElement);
+                        e.preventDefault();
+                        order[e.shiftKey ? (idx <= 0 ? order.length - 1 : idx - 1)
+                                         : (idx === order.length - 1 ? 0 : idx + 1)].focus();
+                    }
+                };
+
+                btnConfirm.addEventListener('click', () => close(true));
+                btnCancel.addEventListener('click', () => close(false));
+                overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(false); });
+                document.addEventListener('keydown', onKey, true);
+
+                requestAnimationFrame(() => {
+                    overlay.classList.remove('opacity-0');
+                    dialog.classList.remove('scale-95');
+                    btnConfirm.focus();
+                });
+            });
+        };
+    })();
 </script>
 </body>
 </html>

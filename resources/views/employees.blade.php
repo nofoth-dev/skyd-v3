@@ -372,7 +372,7 @@
 
             async toggleBlock(row) {
                 const next = !row.is_blocked;
-                if (next && !confirm(`Block ${row.name}? They won't be able to sign in.`)) return;
+                if (next && !await confirmAction({ title: 'Block user', message: `Block ${row.name}? They won't be able to sign in.`, confirmText: 'Block' })) return;
                 row.is_blocked = next;
                 await this.save(row, 'is_blocked');
             },
@@ -396,7 +396,7 @@
             },
 
             async remove(row) {
-                if (!confirm(`Delete ${row.name}? Their tasks will become unassigned.`)) return;
+                if (!await confirmAction({ title: 'Delete user', message: `Delete ${row.name}? Their tasks will become unassigned.`, confirmText: 'Delete' })) return;
                 const res = await fetch(`/users/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() }});
                 if (!res.ok) {
                     const body = await res.json().catch(() => ({}));

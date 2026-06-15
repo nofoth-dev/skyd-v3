@@ -152,7 +152,7 @@
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
             },
             async remove(row) {
-                if (!confirm(`Delete ${row.name}?`)) return;
+                if (!await confirmAction({ title: 'Delete client', message: `Delete "${row.name}"? This can't be undone.`, confirmText: 'Delete' })) return;
                 const res = await fetch(`/clients/${row.id}`, {
                     method: 'DELETE',
                     headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },

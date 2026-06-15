@@ -1339,7 +1339,7 @@
                 },
 
                 async remove(row) {
-                    if (!confirm(`Delete this ${row.category} expense (${this.fmt(row.amount)} OMR)?`)) return;
+                    if (!await confirmAction({ title: 'Delete expense', message: `Delete this ${row.category} expense (${this.fmt(row.amount)} OMR)?`, confirmText: 'Delete' })) return;
                     try {
                         const res = await fetch(`/projects/${this.projectId}/expenses/${row.id}`, {
                             method: 'DELETE',

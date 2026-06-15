@@ -968,7 +968,7 @@
                 finally { this.adjBusy = false; }
             },
             async removeAdjustment(project, row, adj) {
-                if (!confirm(`Delete this ${adj.type} adjustment? This rebalances the project totals.`)) return;
+                if (!await confirmAction({ title: 'Delete adjustment', message: `Delete this ${adj.type} adjustment? This rebalances the project totals.`, confirmText: 'Delete' })) return;
                 try {
                     const res = await fetch(`/payment-adjustments/${adj.id}`, {
                         method: 'DELETE',
@@ -1111,7 +1111,7 @@
             },
 
             async remove(project, row) {
-                if (!confirm(`Delete instalment "${row.label}"?`)) return;
+                if (!await confirmAction({ title: 'Delete instalment', message: `Delete instalment "${row.label}"?`, confirmText: 'Delete' })) return;
                 const res = await fetch(`/payments/${row.id}`, { method: 'DELETE', headers: { 'X-CSRF-TOKEN': this.csrf() } });
                 if (res.ok) {
                     project.payments = project.payments.filter(r => r.id !== row.id);
