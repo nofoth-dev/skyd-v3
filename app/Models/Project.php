@@ -79,6 +79,31 @@ class Project extends Model
                 $project->status = 'hold';
             }
         });
+
+        // Starting trigger: a project "starts" the moment it gets a start_date.
+        // There is no manual Start button — setting start_date kicks the pending
+        // workflow into in_progress, which opens + auto-starts the first task
+        // (and the cascade flows from there as each task is approved).
+        static::updated(function (Project $project) {
+            if (! $project->wasChanged('start_date') || ! $project->start_date) {
+                return;
+            }
+            // A held project is frozen — picking a start_date must NOT auto-start
+            // its workflow. Workflow::start() doesn't itself check the hold, and
+            // its in_progress flip would trip Workflow::saved into promoting the
+            // held project back to in_progress (silently lifting a genuine hold
+            // and auto-starting tasks). Resume the project first; the workflow
+            // is still pending, so it starts the moment hold is lifted via the
+            // normal resume path's no-op-safe re-evaluation.
+            if ($project->status === 'hold') {
+                return;
+            }
+            // Fresh query rather than $project->workflow: applyToProject checks
+            // ->workflow (caching a null relation) BEFORE creating the workflow,
+            // so the cached relation would be a stale null here.
+            $workflow = $project->workflow()->where('status', 'pending')->first();
+            $workflow?->start();
+        });
     }
 
     public function client(): BelongsTo

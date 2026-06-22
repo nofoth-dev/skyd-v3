@@ -360,7 +360,7 @@ test('approve opens the next task and keeps the engineer-stamped R', function ()
     $this->actingAs($admin)->postJson("/tasks/{$s['task']->id}/complete")->assertOk();
 
     expect($s['task']->fresh()->status)->toBe('done');
-    expect($next->fresh()->status)->toBe('open');   // cascade opened the next task
+    expect($next->fresh()->status)->toBe('in_progress');   // cascade opened + auto-started the next task
     expect($s['task']->fresh()->manual_override_finish?->toDateTimeString())
         ->toBe($rAfterDone?->toDateTimeString());   // R unmoved by approval
 });
@@ -409,7 +409,7 @@ test('completing the last subtask auto-completes the parent phase, stamps R, ope
     $phase->refresh();
     expect($phase->status)->toBe('done');
     expect($phase->manual_override_finish)->not->toBeNull(); // R auto-stamped
-    expect($next->fresh()->status)->toBe('open');            // cascade opened the next phase
+    expect($next->fresh()->status)->toBe('in_progress');            // cascade opened + auto-started the next phase
 });
 
 // ============================================================

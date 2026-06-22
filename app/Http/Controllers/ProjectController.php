@@ -92,10 +92,19 @@ class ProjectController extends Controller
         // an orphaned project row with no workflow — that's exactly the
         // half-set-up state the "template required" rule above was trying
         // to prevent.
-        $project = DB::transaction(function () use ($data, $templateId) {
+        $project = DB::transaction(function () use ($data, $templateId, $requestedStatus) {
             $project  = Project::create($data);
             $template = WorkflowTemplate::findOrFail($templateId);
             $template->applyToProject($project);
+            // applyToProject now starts the workflow ONLY if the project has a
+            // start_date; otherwise the workflow stays pending with its tasks
+            // locked. A project created with no workflow snaps to 'hold' — but a
+            // workflow exists now, so restore the intended status. The workflow
+            // (and its first task) opens later, the moment a start_date is set.
+            $project->refresh();
+            if ($project->status === 'hold' && $requestedStatus !== 'hold') {
+                $project->update(['status' => $requestedStatus ?? 'in_progress']);
+            }
             return $project;
         });
 
@@ -204,6 +213,13 @@ class ProjectController extends Controller
                     'hold_until'       => null,
                     'hold_notified_at' => null,
                 ]);
+                // A project can pick a start_date WHILE held — the Project::updated
+                // hook refuses to start the workflow under a hold, so on resume a
+                // still-pending workflow with a start_date needs starting now.
+                // Otherwise it sits pending with its first task locked forever.
+                if ($project->start_date) {
+                    $project->workflow()->where('status', 'pending')->first()?->start();
+                }
             }
 
             $project->recomputeAfterFactorChange($changedKeys);

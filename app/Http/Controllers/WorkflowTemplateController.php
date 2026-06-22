@@ -182,6 +182,14 @@ class WorkflowTemplateController extends Controller
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
+        // A workflow exists now, so clear the no-workflow 'hold' snap (only a
+        // workflow-less project is ever snapped to hold). The workflow itself
+        // stays pending, locked, until the project gets a start_date.
+        $project->refresh();
+        if ($project->status === 'hold') {
+            $project->update(['status' => 'in_progress']);
+        }
+
         return response()->json($workflow->load('tasks'), 201);
     }
 }

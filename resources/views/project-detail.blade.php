@@ -384,12 +384,6 @@
                 <span class="ml-2 text-xs text-slate-500">· prerequisite DAG</span>
             </div>
             <div class="flex items-center gap-2">
-                @if($workflow->status === 'pending')
-                    <button onclick="(async () => { await fetch('/workflows/{{ $workflow->id }}/start', { method: 'POST', headers: { 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content }}); location.reload(); })()"
-                            class="text-xs font-medium text-white bg-emerald-500 hover:bg-emerald-600 rounded-lg px-3 py-1.5">
-                        ▶ Start workflow
-                    </button>
-                @endif
                 @if($workflow->template_id)
                     {{-- Only show this hint when the workflow was actually
                          materialised from a template — otherwise it lies to
@@ -578,27 +572,6 @@
                                                         </div>
                                                     </template>
 
-                                                    @if($canManageWorkflowStatus)
-                                                        <div class="mt-2 flex items-center gap-1 pt-2 border-t border-slate-100">
-                                                            <button x-show="phase.status === 'open'" @click="startTask(phase)"
-                                                                    class="text-[10px] px-2 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100">Start</button>
-                                                            <button x-show="phase.status !== 'done' && phase.status !== 'locked'"
-                                                                    :disabled="pendingSubsOf(phase) > 0"
-                                                                    @click="completeTask(phase)"
-                                                                    class="text-[10px] px-2 py-0.5 rounded transition"
-                                                                    :class="pendingSubsOf(phase) > 0
-                                                                        ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
-                                                                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
-                                                                    :title="pendingSubsOf(phase) > 0
-                                                                        ? `${pendingSubsOf(phase)} subtask(s) still open — finish them first.`
-                                                                        : 'Approve phase'">
-                                                                <span x-show="pendingSubsOf(phase) === 0">Approve phase</span>
-                                                                <span x-show="pendingSubsOf(phase) > 0">
-                                                                    <span x-text="pendingSubsOf(phase)"></span> subtask(s) left
-                                                                </span>
-                                                            </button>
-                                                        </div>
-                                                    @endif
                                                 </div>
                                             </div>
 
@@ -847,14 +820,7 @@
                                     </template>
                                     <span x-show="row.delay_to_task_ratio === null || row.delay_to_task_ratio === undefined" class="text-slate-400">—</span>
                                 </td>
-                                <td class="px-3 py-1.5 text-right">
-                                    @if($canManageWorkflowStatus)
-                                        <button x-show="row.status === 'open'" @click="startTask(row)"
-                                                class="text-xs px-2 py-0.5 text-sky-600 hover:underline">Start</button>
-                                        <button x-show="row.status !== 'done'" @click="completeTask(row)"
-                                                class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Approve</button>
-                                    @endif
-                                </td>
+                                <td class="px-3 py-1.5 text-right"></td>
                             </tr>
                         </template>
                         <tr x-show="rows.length === 0">
@@ -1020,12 +986,7 @@
                                         </td>
                                         {{-- T: delay to task (live ratio) --}}
                                         <td class="px-3 py-1.5 text-right tabular-nums" x-text="formatPct(computeDelayToTask(sub))"></td>
-                                        <td class="px-3 py-1.5 text-right">
-                                            @if($canManageWorkflowStatus)
-                                                <button x-show="sub.status !== 'done'" @click="completeSubtask(sub)"
-                                                        class="text-xs px-2 py-0.5 text-emerald-600 hover:underline">Approve</button>
-                                            @endif
-                                        </td>
+                                        <td class="px-3 py-1.5 text-right"></td>
                                     </tr>
                                 </template>
                             </tbody>
@@ -1508,26 +1469,6 @@
                     // so the row shows the recomputed values, not a stale factor.
                     if (field === 'case') location.reload();
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
-            },
-            async startTask(row) {
-                await fetch(`/tasks/${row.id}/start`, { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
-                location.reload();
-            },
-            async completeTask(row) {
-                const res = await fetch(`/tasks/${row.id}/complete`, {
-                    method: 'POST',
-                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() }
-                });
-                if (!res.ok) {
-                    const body = await res.json().catch(() => ({}));
-                    toast(body.message || `Couldn't approve (HTTP ${res.status}).`, "error");
-                    return;
-                }
-                location.reload();
-            },
-            async completeSubtask(row) {
-                await fetch(`/subtasks/${row.id}/complete`, { method: 'POST', headers: { 'X-CSRF-TOKEN': this.csrf() } });
-                location.reload();
             },
             async saveSub(sub, field) {
                 const previous = sub[field];

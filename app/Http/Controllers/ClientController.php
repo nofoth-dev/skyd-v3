@@ -104,6 +104,7 @@ class ClientController extends Controller
             'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
             'address'        => ['nullable', 'string', 'max:255'],
             'contract_value' => ['nullable', 'numeric', 'min:0'],
+            'start_date'     => ['nullable', 'date'],
         ]);
 
         $project = DB::transaction(function () use ($client, $data) {
@@ -115,8 +116,17 @@ class ClientController extends Controller
                 'priority'       => $data['priority'] ?? 'standard',
                 'address'        => $data['address'] ?? null,
                 'contract_value' => $data['contract_value'] ?? null,
+                // Setting a start_date here auto-starts the project's first task;
+                // leaving it null materialises the workflow LOCKED until one is set.
+                'start_date'     => $data['start_date'] ?? null,
             ]);
             WorkflowTemplate::findOrFail($data['template_id'])->applyToProject($project);
+            // No start_date → workflow pending + project snapped to 'hold';
+            // restore to in_progress (it opens when a start_date lands).
+            $project->refresh();
+            if ($project->status === 'hold') {
+                $project->update(['status' => 'in_progress']);
+            }
             $client->update(['status' => 'client']);
 
             return $project;

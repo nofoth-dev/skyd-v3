@@ -85,9 +85,14 @@ class WorkflowTemplate extends Model
                 }
             }
 
-            // Auto-start: opens every top-level task whose prerequisites are
-            // already satisfied (the DAG's entry points).
-            $workflow->refresh()->start();
+            // Auto-start ONLY once the project has a start_date. A project with
+            // no start_date is materialised with its tasks LOCKED; setting the
+            // start_date later (Project::updated hook) starts the workflow and
+            // opens+auto-starts the first task. If the project already has a
+            // start_date (set at creation), start immediately.
+            if ($project->start_date) {
+                $workflow->refresh()->start();
+            }
 
             return $workflow;
         });

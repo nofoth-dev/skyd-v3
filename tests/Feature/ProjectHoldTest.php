@@ -107,8 +107,8 @@ test('hold_until must be a future date', function () {
 test('holding locks active tasks and snapshots their prior status', function () {
     $f = holdFixture();
 
-    // Sanity: A is open, B is locked after start().
-    expect($f['a']->fresh()->status)->toBe('open');
+    // Sanity: A auto-started, B is locked after start().
+    expect($f['a']->fresh()->status)->toBe('in_progress');
     expect($f['b']->fresh()->status)->toBe('locked');
 
     $this->actingAs(holdAdmin())
@@ -127,7 +127,7 @@ test('holding locks active tasks and snapshots their prior status', function () 
     // The open task is locked, its prior status stashed; the already-locked
     // task is left untouched (no snapshot).
     expect($f['a']->fresh()->status)->toBe('locked');
-    expect($f['a']->fresh()->status_before_hold)->toBe('open');
+    expect($f['a']->fresh()->status_before_hold)->toBe('in_progress');
     expect($f['b']->fresh()->status)->toBe('locked');
     expect($f['b']->fresh()->status_before_hold)->toBeNull();
 });
@@ -156,7 +156,7 @@ test('resuming a held project restores tasks and clears hold metadata', function
     expect($project->hold_notified_at)->toBeNull();
 
     // Task A back to exactly where it was; snapshot cleared.
-    expect($f['a']->fresh()->status)->toBe('open');
+    expect($f['a']->fresh()->status)->toBe('in_progress');
     expect($f['a']->fresh()->status_before_hold)->toBeNull();
 });
 
@@ -271,7 +271,7 @@ test('completing a task on a held project is blocked', function () {
         ->assertStatus(422);
 
     expect($f['a']->fresh()->status)->toBe('locked');
-    expect($f['a']->fresh()->status_before_hold)->toBe('open');
+    expect($f['a']->fresh()->status_before_hold)->toBe('in_progress');
 });
 
 test('a task appended while a project is held stays locked (no auto-open)', function () {
@@ -316,4 +316,81 @@ test('resume does not resurrect a task that settled during the hold', function (
 
     expect($f['a']->fresh()->status)->toBe('done');
     expect($f['a']->fresh()->status_before_hold)->toBeNull();
+});
+
+// ============================================================
+// Picking a start_date while held must NOT lift the hold
+// ============================================================
+
+/**
+ * Project created with a template but NO start_date: the workflow
+ * materialises `pending` with every task locked, and the create flow un-snaps
+ * the project from the no-workflow hold back to in_progress.
+ */
+function pendingWorkflowProject(): array
+{
+    $client  = ClientModel::create(['name' => 'Pend']);
+    $project = Project::create([
+        'client_id' => $client->id, 'name' => 'PW', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+        // deliberately NO start_date
+    ]);
+    $tsr = Tsr::create(['name' => 'Solo', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'case' => 'Normal']);
+    $tpl = WorkflowTemplate::create(['name' => 'Bronze', 'is_active' => true]);
+    WorkflowTemplateTask::create(['template_id' => $tpl->id, 'tsr_id' => $tsr->id, 'name' => 'Solo', 'order' => 0]);
+    $workflow = $tpl->applyToProject($project);
+    // Mirror the controllers' un-snap from the workflow-less hold.
+    $project->refresh();
+    if ($project->status === 'hold') {
+        $project->update(['status' => 'in_progress']);
+    }
+
+    return compact('project', 'workflow');
+}
+
+test('setting a start_date on a GENUINELY held project does not lift the hold or auto-start tasks', function () {
+    $admin = holdAdmin();
+    $f = pendingWorkflowProject();
+
+    // Genuinely hold the project (reason + deadline).
+    $this->actingAs($admin)->patchJson("/projects/{$f['project']->id}", [
+        'status' => 'hold',
+        'hold_reason' => 'Client paused the engagement',
+        'hold_until' => Carbon::now()->addDays(10)->toDateString(),
+    ])->assertOk();
+
+    // Pick a start_date WHILE the project is held — must be a no-op on lifecycle.
+    $this->actingAs($admin)->patchJson("/projects/{$f['project']->id}", [
+        'start_date' => '2026-07-01',
+    ])->assertOk();
+
+    $project = $f['project']->fresh();
+    expect($project->status)->toBe('hold');                       // hold intact
+    expect($project->hold_reason)->toBe('Client paused the engagement');
+    expect($f['workflow']->fresh()->status)->toBe('pending');     // workflow frozen
+    expect($f['workflow']->tasks()->first()->fresh()->status)->toBe('locked');
+});
+
+test('resuming a held project that picked a start_date mid-hold starts the workflow', function () {
+    $admin = holdAdmin();
+    $f = pendingWorkflowProject();
+
+    $this->actingAs($admin)->patchJson("/projects/{$f['project']->id}", [
+        'status' => 'hold',
+        'hold_reason' => 'Client paused the engagement',
+        'hold_until' => Carbon::now()->addDays(10)->toDateString(),
+    ])->assertOk();
+
+    $this->actingAs($admin)->patchJson("/projects/{$f['project']->id}", [
+        'start_date' => '2026-07-01',
+    ])->assertOk();
+
+    // Resume — the still-pending workflow with a start_date must now start, so
+    // the project doesn't sit forever with locked tasks and a dead workflow.
+    $this->actingAs($admin)->patchJson("/projects/{$f['project']->id}", [
+        'status' => 'in_progress',
+    ])->assertOk();
+
+    expect($f['workflow']->fresh()->status)->toBe('in_progress');
+    expect($f['workflow']->tasks()->first()->fresh()->status)->toBe('in_progress');
 });

@@ -57,6 +57,7 @@ test('project creation succeeds with a valid template_id and immediately runs th
             'lod'         => '400',
             'area'        => 500,
             'priority'    => 'standard',
+            'start_date'  => '2026-07-01', // a start_date opens + starts the workflow now
             'template_id' => $f['template']->id,
         ])
         ->assertCreated();

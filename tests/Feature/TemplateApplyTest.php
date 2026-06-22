@@ -25,6 +25,9 @@ function templateApplyFixture(): array
     $project = Project::create([
         'client_id' => $client->id, 'name' => 'P', 'status' => 'in_progress',
         'lod' => '300', 'area' => 400, 'priority' => 'standard',
+        // A start_date makes applyToProject open + start the workflow immediately
+        // (no start_date → the workflow materialises locked until one is set).
+        'start_date' => '2026-07-01',
     ]);
 
     $tsr1 = Tsr::create(['name' => 'PM Oversight', 'kind' => 'main', 'method' => 'Resp', 'expect_hours' => 8, 'case' => 'Normal']);
@@ -58,6 +61,41 @@ test('applying template auto-promotes Project from hold to in_progress', functio
     // Workflow::start() fires the Workflow::saved hook which bumps the
     // project back up to in_progress.
     expect($f['project']->fresh()->status)->toBe('in_progress');
+});
+
+test('no start_date materialises the workflow LOCKED; setting start_date opens + auto-starts the first task', function () {
+    $client  = ClientModel::create(['name' => 'NoDate']);
+    $project = Project::create([
+        'client_id' => $client->id, 'name' => 'P2', 'status' => 'in_progress',
+        'lod' => '300', 'area' => 400, 'priority' => 'standard',
+        // deliberately NO start_date
+    ]);
+    $tsr = Tsr::create(['name' => 'Solo', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'case' => 'Normal']);
+    $tpl = WorkflowTemplate::create(['name' => 'Bronze', 'is_active' => true]);
+    WorkflowTemplateTask::create(['template_id' => $tpl->id, 'tsr_id' => $tsr->id, 'name' => 'Solo', 'order' => 0]);
+
+    $workflow = $tpl->applyToProject($project);
+
+    // Mirror the controller: a workflow-less project snaps to `hold` in
+    // Project::saving, and the create/convert/apply controllers un-snap it
+    // back to in_progress once the workflow exists. Without this the project
+    // sits in `hold`, and setting a start_date on a held project is (correctly)
+    // refused — the Project::updated hook won't start a frozen workflow.
+    $project->refresh();
+    if ($project->status === 'hold') {
+        $project->update(['status' => 'in_progress']);
+    }
+
+    // No start_date → the workflow waits, every task locked.
+    expect($workflow->fresh()->status)->toBe('pending');
+    expect($workflow->tasks()->where('status', 'locked')->count())->toBe(1);
+
+    // Selecting a start_date is the ONLY trigger — it starts the workflow and
+    // the first task auto-starts (in_progress), no manual Start button.
+    $project->update(['start_date' => '2026-07-01']);
+
+    expect($workflow->fresh()->status)->toBe('in_progress');
+    expect($workflow->tasks()->first()->fresh()->status)->toBe('in_progress');
 });
 
 test('starting an empty workflow throws DomainException with a useful message', function () {

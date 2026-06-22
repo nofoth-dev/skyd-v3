@@ -472,6 +472,16 @@ class WorkflowTask extends Model
             foreach ($subs as $sub) {
                 $sub->open();
             }
+        } else {
+            // No subtasks → AUTO-START the leaf task. There is no manual "Start"
+            // button anymore: approving the previous task flows straight into
+            // the next one (and the workflow's first task starts the moment the
+            // project gets a start_date). The phase still only closes when
+            // admin/PM approve it.
+            $this->update([
+                'status'     => 'in_progress',
+                'started_at' => $this->started_at ?? now(),
+            ]);
         }
 
         return true;
