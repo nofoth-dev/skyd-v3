@@ -27,3 +27,10 @@ Homestead.yaml
 Thumbs.db
 CLAUDE.md
 /deploy
+
+**/caddy
+frankenphp
+frankenphp-worker.php
+
+# FrankenPHP static binary (downloaded by octane:install — not committed)
+/frankenphp
