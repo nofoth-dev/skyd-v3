@@ -7,7 +7,8 @@
     use App\Services\TaskScheduler;
 
     $me = auth()->user();
-    $canEditCaseDirectly = $me?->hasRole('admin', 'pm');
+    // Case editing moved to the Coordination page (/coordination); project-detail
+    // is read-only for task case/assignment.
     $canManageWorkflowStatus = $me?->hasRole('admin', 'pm');
 
     $project->load(
@@ -440,60 +441,9 @@
         {{-- Tasks grid (separate Alpine instance to avoid nesting issues) --}}
         <div x-data="workflowPanel({{ Js::from($taskRows) }}, {{ Js::from($tsrs) }}, {{ Js::from($employees) }}, {{ Js::from($tsrEligibility) }}, {{ $workflow->id }}, {{ $lodAreaFactor }})">
 
-            {{-- Case-request modal (engineers) --}}
-            <div x-show="reqOpen" x-cloak x-transition.opacity
-                 class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-                <div @click.outside="closeRequest()"
-                     x-transition:enter="transition ease-out duration-200"
-                     x-transition:enter-start="opacity-0 scale-95"
-                     x-transition:enter-end="opacity-100 scale-100"
-                     class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
-                    <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                        <div>
-                            <h3 class="text-base font-semibold">Request scope change</h3>
-                            <p class="text-xs text-slate-500" x-text="reqTask?.name"></p>
-                        </div>
-                        <button @click="closeRequest()" class="text-slate-400 hover:text-slate-700 p-1">
-                            <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                        </button>
-                    </div>
-                    <div class="p-5 space-y-4">
-                        <div>
-                            <label class="block text-xs font-medium text-slate-600 mb-1.5">Requested case <span class="text-rose-500">*</span></label>
-                            <div class="grid grid-cols-2 gap-2">
-                                <button @click.prevent="reqDraft.to_case = 'edit'" type="button"
-                                        class="p-3 rounded-xl border-2 text-left transition"
-                                        :class="reqDraft.to_case === 'edit' ? 'border-amber-400 bg-amber-50' : 'border-slate-200 hover:border-slate-300'">
-                                    <div class="font-medium text-sm">edit</div>
-                                    <div class="text-[10px] text-slate-500 mt-0.5">Minor edits · ~27% of base hours</div>
-                                </button>
-                                <button @click.prevent="reqDraft.to_case = 'redesign'" type="button"
-                                        class="p-3 rounded-xl border-2 text-left transition"
-                                        :class="reqDraft.to_case === 'redesign' ? 'border-rose-400 bg-rose-50' : 'border-slate-200 hover:border-slate-300'">
-                                    <div class="font-medium text-sm">redesign</div>
-                                    <div class="text-[10px] text-slate-500 mt-0.5">Significant rework · ~79% of base hours</div>
-                                </button>
-                            </div>
-                        </div>
-                        <div>
-                            <label class="block text-xs font-medium text-slate-600 mb-1.5">Reason <span class="text-rose-500">*</span></label>
-                            <textarea x-model="reqDraft.reason" rows="4"
-                                      placeholder="Explain why this task's scope changed (visible to admin/PM)…"
-                                      class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"></textarea>
-                        </div>
-                        <div x-show="reqError" x-text="reqError" class="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></div>
-                    </div>
-                    <div class="px-5 py-4 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2">
-                        <button @click="closeRequest()" class="text-sm text-slate-600 hover:text-slate-900 px-4 py-2">Cancel</button>
-                        <button @click="submitRequest()"
-                                :disabled="!reqDraft.to_case || !reqDraft.reason || reqDraft.reason.length < 5 || reqBusy"
-                                class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 disabled:opacity-50 hover:scale-[1.02] disabled:hover:scale-100 rounded-xl px-4 py-2 shadow-md transition">
-                            <span x-show="!reqBusy">Send request</span>
-                            <span x-show="reqBusy" x-cloak>Sending…</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
+            {{-- Case-request modal removed: task assignment + case actions now
+                 live on the Coordination page (/coordination). This page is
+                 read-only for tasks. --}}
 
             {{-- View tabs: Diagram / Tasks --}}
             <div class="flex items-center gap-1 mb-3 border-b border-slate-200">
@@ -770,43 +720,24 @@
                                 </td>
                                 <td class="px-3 py-1.5 text-slate-500" x-text="row.method ?? '—'"></td>
                                 <td class="px-3 py-1.5">
-                                    @if($canEditCaseDirectly)
-                                        <div class="flex items-center gap-1.5">
-                                            <div class="relative inline-block">
-                                                <select x-model="row.case" @change="applyCase(row, false)"
-                                                        x-init="$nextTick(() => { $el.value = row.case })"
-                                                        title="Pick edit/redesign to spawn a rework task (the original is kept)."
-                                                        :class="{
-                                                            'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
-                                                            'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
-                                                            'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
-                                                        }"
-                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
-                                                    <option>Normal</option><option>edit</option><option>redesign</option>
-                                                </select>
-                                                <svg class="absolute right-1.5 top-1/2 -translate-y-1/2 h-3 w-3 pointer-events-none"
-                                                     :class="{
-                                                         'text-slate-500': row.case === 'Normal',
-                                                         'text-amber-600': row.case === 'edit',
-                                                         'text-rose-600':  row.case === 'redesign',
-                                                     }"
-                                                     fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                                                </svg>
-                                            </div>
-                                            {{-- Pending engineer request, with reason on hover. Decisioned on /approvals. --}}
-                                            <template x-if="row.pending_to_case">
-                                                <a href="{{ route('approvals.page') }}"
-                                                   :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
-                                                   class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 hover:bg-amber-200 transition">
-                                                    pending: <span x-text="row.pending_to_case"></span>
-                                                </a>
-                                            </template>
-                                        </div>
-                                    @else
-                                        {{-- Engineers see the case read-only — admin/PM set it. --}}
-                                        <span class="text-xs" x-text="row.case"></span>
-                                    @endif
+                                    {{-- Read-only case badge. Changing the case (edit/redesign
+                                         rework) now lives on the Coordination page. --}}
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="text-[11px] font-medium px-2.5 py-0.5 rounded-full ring-1"
+                                              :class="{
+                                                  'bg-slate-100 text-slate-700 ring-slate-200': row.case === 'Normal',
+                                                  'bg-amber-100 text-amber-700 ring-amber-200': row.case === 'edit',
+                                                  'bg-rose-100  text-rose-700  ring-rose-200':  row.case === 'redesign',
+                                              }"
+                                              x-text="row.case"></span>
+                                        {{-- Pending case request, read-only (with reason on hover). --}}
+                                        <template x-if="row.pending_to_case">
+                                            <span :title="`Requested ${row.pending_to_case} — reason: ${row.pending_reason || '(none)'}`"
+                                                  class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">
+                                                pending: <span x-text="row.pending_to_case"></span>
+                                            </span>
+                                        </template>
+                                    </div>
                                 </td>
                                 <td class="px-3 py-1.5">
                                     <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="row.status"></span>
@@ -866,19 +797,9 @@
                                         <span class="text-[11px] text-slate-400 italic" title="This phase has subtasks — assignment is per subtask (Subtasks tab).">per subtask</span>
                                     </template>
                                     <template x-if="subtasksOf(row).length === 0">
-                                        @if($canManageWorkflowStatus)
-                                            <select class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none"
-                                                    x-model="row.assigned_to"
-                                                    x-init="$nextTick(() => { $el.value = row.assigned_to })"
-                                                    @change="save(row, 'assigned_to')">
-                                                <option value="">— Unassigned —</option>
-                                                <template x-for="u in eligibleFor(row.tsr_id, row.assigned_to)" :key="u.id">
-                                                    <option :value="u.id" x-text="u.name"></option>
-                                                </template>
-                                            </select>
-                                        @else
-                                            <span class="text-slate-700" x-text="row.assignee_name ?? '—'"></span>
-                                        @endif
+                                        {{-- Read-only assignee. Assignment is managed on the
+                                             Coordination page (/coordination). --}}
+                                        <span class="text-sm" :class="row.assignee_name ? 'text-slate-700' : 'text-slate-400'" x-text="row.assignee_name ?? '— unassigned —'"></span>
                                     </template>
                                 </td>
                                 <td class="px-3 py-1.5">
@@ -1000,23 +921,16 @@
                                                       :title="`Rework (${sub.case}) of: ${sub.reworked_from_name}`">↻ <span x-text="sub.case"></span></span>
                                             </template>
                                         </td>
-                                        {{-- Case: admin/PM set the subtask's scope directly (in place). --}}
+                                        {{-- Case: read-only. Rework (edit/redesign) is managed
+                                             on the Coordination page (/coordination). --}}
                                         <td class="px-3 py-1.5">
-                                            @if($canManageWorkflowStatus)
-                                                <select x-model="sub.case" @change="applyCase(sub, true)"
-                                                        x-init="$nextTick(() => { $el.value = sub.case })"
-                                                        title="Pick edit/redesign to spawn a rework subtask (the original is kept)."
-                                                        :class="{
-                                                            'bg-slate-100 text-slate-700 ring-slate-200': sub.case === 'Normal',
-                                                            'bg-amber-100 text-amber-700 ring-amber-200': sub.case === 'edit',
-                                                            'bg-rose-100  text-rose-700  ring-rose-200':  sub.case === 'redesign',
-                                                        }"
-                                                        class="appearance-none cursor-pointer text-[11px] font-medium pl-2.5 pr-6 py-0.5 rounded-full ring-1 hover:brightness-95 focus:ring-2 focus:ring-indigo-400 focus:outline-none transition">
-                                                    <option>Normal</option><option>edit</option><option>redesign</option>
-                                                </select>
-                                            @else
-                                                <span class="text-xs" x-text="sub.case"></span>
-                                            @endif
+                                            <span class="text-[11px] font-medium px-2.5 py-0.5 rounded-full ring-1"
+                                                  :class="{
+                                                      'bg-slate-100 text-slate-700 ring-slate-200': sub.case === 'Normal',
+                                                      'bg-amber-100 text-amber-700 ring-amber-200': sub.case === 'edit',
+                                                      'bg-rose-100  text-rose-700  ring-rose-200':  sub.case === 'redesign',
+                                                  }"
+                                                  x-text="sub.case"></span>
                                         </td>
                                         <td class="px-3 py-1.5">
                                             <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="sub.status"></span>
@@ -1060,22 +974,9 @@
                                             @endif
                                         </td>
                                         <td class="px-3 py-1.5">
-                                            @if($canManageWorkflowStatus)
-                                                {{-- Only engineers eligible on the subtask's TSR show
-                                                     here. If the saved assignee isn't eligible (e.g.
-                                                     TSR eligibility was tightened later), they're
-                                                     still shown with a "(not eligible)" marker. --}}
-                                                <select x-model="sub.assigned_to" @change="saveSub(sub, 'assigned_to')"
-                                                        x-init="$nextTick(() => { $el.value = sub.assigned_to })"
-                                                        class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
-                                                    <option value="">— Unassigned —</option>
-                                                    <template x-for="u in eligibleFor(sub.tsr_id, sub.assigned_to)" :key="u.id">
-                                                        <option :value="u.id" x-text="u.name"></option>
-                                                    </template>
-                                                </select>
-                                            @else
-                                                <span class="text-slate-600" x-text="sub.assignee_name ?? '—'"></span>
-                                            @endif
+                                            {{-- Read-only assignee. Subtask assignment is managed
+                                                 on the Coordination page (/coordination). --}}
+                                            <span class="text-sm" :class="sub.assignee_name ? 'text-slate-700' : 'text-slate-400'" x-text="sub.assignee_name ?? '— unassigned —'"></span>
                                         </td>
                                         {{-- Assigned (J): the subtask's start date — drives P. --}}
                                         <td class="px-3 py-1.5">
@@ -1566,75 +1467,11 @@
             },
             error: '',
 
-            // Case-request modal state (engineer-only path). Targets a main task
-            // OR a single subtask (when the phase has subtasks, requests are
-            // per-subtask).
-            reqOpen: false,
-            reqTask: null,
-            reqIsSubtask: false,
-            reqDraft: { to_case: '', reason: '' },
-            reqError: '',
-            reqBusy: false,
-            openRequest(row, isSubtask = false) {
-                this.reqTask      = row;
-                this.reqIsSubtask = isSubtask;
-                this.reqDraft     = { to_case: '', reason: '' };
-                this.reqError     = '';
-                this.reqOpen      = true;
-            },
-            closeRequest() {
-                this.reqOpen = false; this.reqTask = null; this.reqIsSubtask = false; this.reqError = '';
-            },
-            async submitRequest() {
-                this.reqError = ''; this.reqBusy = true;
-                try {
-                    const url = this.reqIsSubtask
-                        ? `/subtasks/${this.reqTask.id}/case-requests`
-                        : `/tasks/${this.reqTask.id}/case-requests`;
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
-                        body: JSON.stringify(this.reqDraft),
-                    });
-                    if (!res.ok) {
-                        const body = await res.json().catch(() => ({}));
-                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'failed'));
-                    }
-                    this.reqTask.pending_to_case = this.reqDraft.to_case;
-                    this.reqTask.pending_reason  = this.reqDraft.reason;
-                    this.closeRequest();
-                } catch (e) {
-                    this.reqError = e.message;
-                } finally {
-                    this.reqBusy = false;
-                }
-            },
+            // Case-request modal + applyCase (rework) removed: task case
+            // actions now live on the Coordination page (/coordination).
+            // This page only displays tasks.
 
             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
-
-            // Admin/PM pick edit/redesign on the case dropdown → spawn a rework
-            // (a NEW task/subtask with the chosen case; the original is kept).
-            // Normal = nothing to do.
-            async applyCase(row, isSubtask) {
-                const to = row.case;
-                if (to !== 'edit' && to !== 'redesign') return;
-                const url = isSubtask ? `/subtasks/${row.id}/rework` : `/tasks/${row.id}/rework`;
-                try {
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
-                        body: JSON.stringify({ to_case: to }),
-                    });
-                    if (!res.ok) {
-                        const b = await res.json().catch(() => ({}));
-                        throw new Error(b.message || (b.errors ? Object.values(b.errors).flat().join(' ') : 'Rework failed'));
-                    }
-                    location.reload(); // the new rework row appears; original stays Normal
-                } catch (e) {
-                    toast(e.message, 'error');
-                    location.reload(); // re-sync the dropdown to the persisted value
-                }
-            },
 
             async save(row, field) {
                 row._saving = true;

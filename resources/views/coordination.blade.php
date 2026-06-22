@@ -123,12 +123,41 @@
                                 </template>
                             </td>
 
-                            {{-- Next task --}}
-                            <td class="px-3 py-2">
+                            {{-- Next task — pre-assignable. A phase with subtasks
+                                 expands to its children (we never assign the
+                                 container phase directly). --}}
+                            <td class="px-3 py-2 align-top">
                                 <template x-if="row.next_task">
-                                    <div class="flex items-center gap-1.5">
-                                        <span class="text-slate-500" x-text="row.next_task"></span>
-                                        <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500" x-text="row.next_status"></span>
+                                    <div>
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="text-slate-500" x-text="row.next_task"></span>
+                                            <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500" x-text="row.next_status"></span>
+                                            <template x-if="row.next_units && row.next_units.length > 1">
+                                                <span class="text-[9px] uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-600"
+                                                      x-text="`${row.next_units.length} subtasks`"></span>
+                                            </template>
+                                        </div>
+                                        {{-- Pre-assign: the next task itself, or each subtask child. --}}
+                                        <template x-if="canManage && row.next_units && row.next_units.length">
+                                            <div class="mt-1 space-y-1">
+                                                <template x-for="u in row.next_units" :key="u.unit_id">
+                                                    <div class="flex items-center gap-1">
+                                                        <template x-if="u.is_subtask">
+                                                            <span class="text-[10px] text-indigo-400 shrink-0 max-w-[7rem] truncate" :title="u.name" x-text="'↳ ' + u.name"></span>
+                                                        </template>
+                                                        <select x-model="u.assigned_to" @change="assignNext(u)"
+                                                                x-init="$nextTick(() => { $el.value = u.assigned_to })"
+                                                                :class="u.assigned_to ? 'text-slate-700' : 'text-amber-600'"
+                                                                class="bg-transparent border border-slate-200 px-1 py-0.5 rounded text-[11px] focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
+                                                            <option value="">— assign —</option>
+                                                            <template x-for="emp in eligibleFor(u.tsr_id, u.assigned_to)" :key="emp.id">
+                                                                <option :value="emp.id" x-text="emp.name"></option>
+                                                            </template>
+                                                        </select>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </template>
                                     </div>
                                 </template>
                                 <span x-show="!row.next_task" class="text-slate-300">— last phase —</span>
@@ -280,6 +309,28 @@
                     toast(e.message, 'error');
                     location.reload(); // re-sync the dropdown to the persisted value
                 } finally { row._saving = false; }
+            },
+            // Pre-assign the NEXT task (or one of its subtask children). Same
+            // /tasks|/subtasks PATCH as assign(); the unit may still be locked —
+            // assignment just sets the owner + recomputes its schedule, it does
+            // not open the task.
+            async assignNext(unit) {
+                const url = unit.is_subtask ? `/subtasks/${unit.unit_id}` : `/tasks/${unit.unit_id}`;
+                try {
+                    const res = await fetch(url, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ assigned_to: unit.assigned_to === '' ? null : unit.assigned_to }),
+                    });
+                    if (!res.ok) {
+                        const b = await res.json().catch(() => ({}));
+                        throw new Error(b.message || (b.errors ? Object.values(b.errors).flat().join(' ') : `HTTP ${res.status}`));
+                    }
+                    location.reload();
+                } catch (e) {
+                    toast(e.message, 'error');
+                    location.reload();
+                }
             },
             async approve(row) {
                 const res = await fetch(`${this.unitUrl(row)}/complete`, {

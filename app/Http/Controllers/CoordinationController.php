@@ -84,6 +84,36 @@ class CoordinationController extends Controller
             $openIndex = $tasks->search(fn ($t) => $t->id === $openTask->id);
             $nextTask  = $openIndex !== false ? $tasks->get($openIndex + 1) : null;
 
+            // Assignable units for the NEXT task — so admin/PM can PRE-ASSIGN the
+            // upcoming work right here (even while it's still locked; subtasks are
+            // materialised at task-creation so they already exist). A phase that
+            // owns subtasks is never assigned directly — we surface its subtasks
+            // (the children we actually assign) instead of the phase.
+            $nextUnits = collect();
+            if ($nextTask) {
+                if ($nextTask->subtasks->isNotEmpty()) {
+                    foreach ($nextTask->subtasks as $s) {
+                        $nextUnits->push([
+                            'unit_id'       => $s->id,
+                            'is_subtask'    => true,
+                            'name'          => $s->tsr?->name ?? $s->name,
+                            'tsr_id'        => $s->tsr_id !== null ? (string) $s->tsr_id : '',
+                            'assigned_to'   => $s->assigned_to !== null ? (string) $s->assigned_to : '',
+                            'assignee_name' => $s->assignee?->name,
+                        ]);
+                    }
+                } else {
+                    $nextUnits->push([
+                        'unit_id'       => $nextTask->id,
+                        'is_subtask'    => false,
+                        'name'          => $nextTask->tsr?->name ?? $nextTask->name,
+                        'tsr_id'        => $nextTask->tsr_id !== null ? (string) $nextTask->tsr_id : '',
+                        'assigned_to'   => $nextTask->assigned_to !== null ? (string) $nextTask->assigned_to : '',
+                        'assignee_name' => $nextTask->assignee?->name,
+                    ]);
+                }
+            }
+
             // Effective reminder cadence. On a subtask the subtask TSR's cycle
             // wins, falling back to the parent phase TSR's cycle. Null anywhere
             // → no reminder (the ring renders muted).
@@ -108,6 +138,7 @@ class CoordinationController extends Controller
                 'client_expected_finish'   => optional($unit->client_expected_finish)->format('Y-m-d H:i'),
                 'next_task'                => $nextTask ? ($nextTask->tsr?->name ?? $nextTask->name) : null,
                 'next_status'              => $nextTask?->status,
+                'next_units'               => $nextUnits->all(),
                 'notification_cycle'       => $cycle,
                 'opened_at'                => optional($unit->opened_at)->toIso8601String(),
                 'coordination_notified_at' => optional($unit->coordination_notified_at)->toIso8601String(),

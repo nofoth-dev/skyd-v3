@@ -79,6 +79,38 @@ test('admin sees the open task and the next task per project', function () {
 });
 
 // ============================================================
+// Next-task PRE-ASSIGNMENT units (assign the next phase, or its children)
+// ============================================================
+
+test('the next task is offered as a single assignable unit when it has no subtasks', function () {
+    $f = coordFixture();
+
+    $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    $row  = collect($rows)->firstWhere('project', 'Tower P');
+
+    expect($row)->not->toBeNull();
+    expect($row['next_units'])->toHaveCount(1);
+    expect($row['next_units'][0]['unit_id'])->toBe($f['b']->id);
+    expect($row['next_units'][0]['is_subtask'])->toBeFalse();
+});
+
+test('a next task with subtasks offers its CHILDREN for assignment, never the parent phase', function () {
+    $f = coordFixture();
+    // The next phase (B) owns two subtasks — the units we actually assign.
+    $s1 = \App\Models\Subtask::create(['task_id' => $f['b']->id, 'tsr_id' => $f['nextTsr']->id, 'name' => 'B-1', 'order' => 0, 'case' => 'Normal', 'status' => 'locked']);
+    $s2 = \App\Models\Subtask::create(['task_id' => $f['b']->id, 'tsr_id' => $f['nextTsr']->id, 'name' => 'B-2', 'order' => 1, 'case' => 'Normal', 'status' => 'locked']);
+
+    $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    $row  = collect($rows)->firstWhere('project', 'Tower P');
+
+    $unitIds = collect($row['next_units'])->pluck('unit_id')->all();
+    expect($row['next_units'])->toHaveCount(2);
+    expect($unitIds)->toContain($s1->id)->toContain($s2->id);
+    expect($unitIds)->not->toContain($f['b']->id);          // never the container phase
+    expect(collect($row['next_units'])->every(fn ($u) => $u['is_subtask'] === true))->toBeTrue();
+});
+
+// ============================================================
 // Manual "sent" flag rides the existing task PATCH (admin/PM only)
 // ============================================================
 
