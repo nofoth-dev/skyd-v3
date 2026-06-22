@@ -291,8 +291,20 @@ CRON
     chmod 644 "$CRON_FILE"
 fi
 
-# --- reload php-fpm (pick up opcache) --------------------------------------
-systemctl reload "php${PHP_VER}-fpm" 2>/dev/null || true
+# --- reload the app server -------------------------------------------------
+# The app is served by FrankenPHP/Octane (skydv3-octane.service), NOT php-fpm.
+# octane:reload does a zero-downtime worker swap that re-runs boot() (re-applies
+# the factor overlay). queue:restart cycles the redis queue worker onto new code.
+# php-fpm is kept installed only as a fast rollback path, so reloading it is a
+# harmless no-op when nothing uses its socket.
+if systemctl is-active --quiet skydv3-octane.service; then
+    sudo -u www-data php artisan optimize >/dev/null 2>&1 || true
+    sudo -u www-data php artisan queue:restart >/dev/null 2>&1 || true
+    sudo -u www-data php artisan octane:reload >/dev/null 2>&1 || true
+    echo "    octane reloaded (zero-downtime)"
+else
+    systemctl reload "php${PHP_VER}-fpm" 2>/dev/null || true
+fi
 
 echo "==> [remote] post-deploy done."
 [[ $FIRST_DEPLOY -eq 1 ]] && echo "    (first deploy — DB '${DB_NAME}' + user '${DB_USER}' were created)"
