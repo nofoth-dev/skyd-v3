@@ -3,10 +3,14 @@
 namespace App\Http\Controllers;
 
 use App\Models\client;
+use App\Models\Project;
+use App\Models\WorkflowTemplate;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class ClientController extends Controller
 {
@@ -47,6 +51,7 @@ class ClientController extends Controller
             'name'     => ['required', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
             'phone'    => ['nullable', 'string', 'max:50'],
+            'status'   => ['sometimes', Rule::in(['client', 'prospect'])],
         ]);
 
         return response()->json(client::create($data), 201);
@@ -66,6 +71,7 @@ class ClientController extends Controller
             'name'     => ['sometimes', 'string', 'max:255'],
             'email'    => ['nullable', 'email', 'max:255'],
             'phone'    => ['nullable', 'string', 'max:50'],
+            'status'   => ['sometimes', Rule::in(['client', 'prospect'])],
         ]);
 
         // Priority now lives on the project (one client can run projects at
@@ -74,6 +80,52 @@ class ClientController extends Controller
         $client->update($data);
 
         return response()->json($client->fresh());
+    }
+
+    /**
+     * Convert a prospect into a real client: create their first project from a
+     * chosen workflow template (e.g. Gold), materialise + start its workflow,
+     * and flip status to `client` — all in one transaction so a failed template
+     * application never leaves a half-converted prospect.
+     */
+    public function convert(Request $request, client $client): JsonResponse
+    {
+        $this->authorizeManager();
+
+        if (! $client->isProspect()) {
+            return response()->json(['message' => 'This client is already converted.'], 422);
+        }
+
+        $data = $request->validate([
+            'template_id'    => ['required', 'exists:workflow_templates,id'],
+            'project_name'   => ['nullable', 'string', 'max:255'],
+            'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
+            'area'           => ['sometimes', 'integer'],
+            'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
+            'address'        => ['nullable', 'string', 'max:255'],
+            'contract_value' => ['nullable', 'numeric', 'min:0'],
+        ]);
+
+        $project = DB::transaction(function () use ($client, $data) {
+            $project = Project::create([
+                'client_id'      => $client->id,
+                'name'           => $data['project_name'] ?? ($client->name . ' — Project'),
+                'lod'            => $data['lod'] ?? '300',
+                'area'           => $data['area'] ?? 400,
+                'priority'       => $data['priority'] ?? 'standard',
+                'address'        => $data['address'] ?? null,
+                'contract_value' => $data['contract_value'] ?? null,
+            ]);
+            WorkflowTemplate::findOrFail($data['template_id'])->applyToProject($project);
+            $client->update(['status' => 'client']);
+
+            return $project;
+        });
+
+        return response()->json([
+            'client'  => $client->fresh(),
+            'project' => $project->refresh()->load(['client', 'workflow.tasks']),
+        ], 201);
     }
 
     public function destroy(client $client): JsonResponse

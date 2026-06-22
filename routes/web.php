@@ -106,6 +106,7 @@ Route::middleware('auth')->group(function () {
 
     Route::apiResource('projects', ProjectController::class);
     Route::apiResource('clients',  ClientController::class);
+    Route::post('clients/{client}/convert', [ClientController::class, 'convert'])->name('clients.convert');
     Route::post('/tsrs/reorder',   [TsrController::class, 'reorder'])->name('tsrs.reorder');
     Route::apiResource('tsrs',     TsrController::class);
     Route::apiResource('ad-hoc-tasks', AdHocTaskController::class)->parameters(['ad-hoc-tasks' => 'adHocTask']);

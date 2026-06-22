@@ -35,22 +35,43 @@ test('AdHocTask persists with raw hours + KPI, no factor math applied', function
     $task = AdHocTask::create([
         'assigned_to'   => $user->id,
         'name'          => 'Re-org archive',
-        'hours'         => 4.5,
+        'client_hours'         => 4.5,
         'kpi_point'     => 18,
         'assigned_date' => '2026-05-15',
     ]);
-    expect((float) $task->hours)->toBe(4.5);
+    expect((float) $task->client_hours)->toBe(4.5);
     expect((float) $task->kpi_point)->toBe(18.0);
     expect($task->status)->toBe('open');           // default
     expect($task->employee_status)->toBe('to_do'); // default
 });
 
-test('AdHocTask is not tied to any project/workflow/TSR (no relationships beyond assignee)', function () {
-    $task = AdHocTask::create(['name' => 'X', 'hours' => 1]);
+test('AdHocTask has no project/workflow, but may optionally link a single TSR', function () {
+    $task = AdHocTask::create(['name' => 'X', 'client_hours' => 1]);
     expect(method_exists($task, 'workflow'))->toBeFalse();
     expect(method_exists($task, 'project'))->toBeFalse();
-    expect(method_exists($task, 'tsr'))->toBeFalse();
     expect(method_exists($task, 'assignee'))->toBeTrue();
+    // An extra can be spun off a single catalog TSR — but it never joins a
+    // workflow, and it's free-form (tsr_id null) by default.
+    expect(method_exists($task, 'tsr'))->toBeTrue();
+    expect($task->tsr_id)->toBeNull();
+});
+
+test('admin can create an extra from a TSR with separate Client h / Actual h', function () {
+    $admin = adminUser();
+    $tsr   = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'actual_hours' => 3, 'case' => 'Normal']);
+
+    $this->actingAs($admin)
+        ->postJson('/ad-hoc-tasks', [
+            'name'         => 'One-off phase',
+            'tsr_id'       => $tsr->id,
+            'client_hours' => 8,
+            'actual_hours' => 3,
+        ])
+        ->assertCreated()
+        ->assertJsonPath('tsr_id', $tsr->id)
+        ->assertJsonPath('tsr.name', 'Phase')
+        ->assertJsonPath('client_hours', '8.00')
+        ->assertJsonPath('actual_hours', '3.00');
 });
 
 // ============================================================
@@ -63,7 +84,7 @@ test('admin can create + assign an ad-hoc task', function () {
     $this->actingAs($admin)
         ->postJson('/ad-hoc-tasks', [
             'name'          => 'Tidy server room',
-            'hours'         => 2,
+            'client_hours'         => 2,
             'kpi_point'     => 8,
             'assigned_to'   => $engineer->id,
             'assigned_date' => '2026-05-15',
@@ -76,7 +97,7 @@ test('admin can create + assign an ad-hoc task', function () {
 test('engineer cannot create ad-hoc tasks (admin/pm only)', function () {
     $engineer = engineerUser();
     $this->actingAs($engineer)
-        ->postJson('/ad-hoc-tasks', ['name' => 'try', 'hours' => 1])
+        ->postJson('/ad-hoc-tasks', ['name' => 'try', 'client_hours' => 1])
         ->assertForbidden();
 });
 
@@ -84,7 +105,7 @@ test('engineer can flip their own employee_status on an ad-hoc task', function (
     $admin    = adminUser();
     $engineer = engineerUser();
     $task     = AdHocTask::create([
-        'name' => 'Errand', 'hours' => 1, 'assigned_to' => $engineer->id,
+        'name' => 'Errand', 'client_hours' => 1, 'assigned_to' => $engineer->id,
     ]);
 
     $this->actingAs($engineer)
@@ -97,7 +118,7 @@ test('engineer cannot flip employee_status on someone else\'s ad-hoc task', func
     $engineer = engineerUser();
     $other    = engineerUser();
     $task     = AdHocTask::create([
-        'name' => 'Other errand', 'hours' => 1, 'assigned_to' => $other->id,
+        'name' => 'Other errand', 'client_hours' => 1, 'assigned_to' => $other->id,
     ]);
 
     $this->actingAs($engineer)
@@ -108,15 +129,15 @@ test('engineer cannot flip employee_status on someone else\'s ad-hoc task', func
 test('engineer cannot change hours / kpi / assigned_to even on their own row', function () {
     $engineer = engineerUser();
     $task     = AdHocTask::create([
-        'name' => 'mine', 'hours' => 2, 'kpi_point' => 5, 'assigned_to' => $engineer->id,
+        'name' => 'mine', 'client_hours' => 2, 'kpi_point' => 5, 'assigned_to' => $engineer->id,
     ]);
 
     $res = $this->actingAs($engineer)
-        ->patchJson("/ad-hoc-tasks/{$task->id}", ['hours' => 999, 'kpi_point' => 999]);
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['client_hours' => 999, 'kpi_point' => 999]);
 
     // Validation rejects fields outside the assignee-allowed shape.
     $res->assertStatus(422);
-    expect((float) $task->fresh()->hours)->toBe(2.0);
+    expect((float) $task->fresh()->client_hours)->toBe(2.0);
     expect((float) $task->fresh()->kpi_point)->toBe(5.0);
 });
 
@@ -124,8 +145,8 @@ test('engineer can only list their own ad-hoc tasks; admin sees everyone', funct
     $admin = adminUser();
     $a     = engineerUser();
     $b     = engineerUser();
-    AdHocTask::create(['name' => 'A', 'hours' => 1, 'assigned_to' => $a->id]);
-    AdHocTask::create(['name' => 'B', 'hours' => 1, 'assigned_to' => $b->id]);
+    AdHocTask::create(['name' => 'A', 'client_hours' => 1, 'assigned_to' => $a->id]);
+    AdHocTask::create(['name' => 'B', 'client_hours' => 1, 'assigned_to' => $b->id]);
 
     $aRes = $this->actingAs($a)->getJson('/ad-hoc-tasks')->assertOk()->json();
     expect(count($aRes))->toBe(1);
@@ -138,7 +159,7 @@ test('engineer can only list their own ad-hoc tasks; admin sees everyone', funct
 test('admin can delete an ad-hoc task; engineer cannot', function () {
     $admin    = adminUser();
     $engineer = engineerUser();
-    $task     = AdHocTask::create(['name' => 'temp', 'hours' => 1, 'assigned_to' => $engineer->id]);
+    $task     = AdHocTask::create(['name' => 'temp', 'client_hours' => 1, 'assigned_to' => $engineer->id]);
 
     $this->actingAs($engineer)->deleteJson("/ad-hoc-tasks/{$task->id}")->assertForbidden();
     expect(AdHocTask::find($task->id))->not->toBeNull();
@@ -169,8 +190,8 @@ test('AdHocTask KPI feeds employee performance total alongside workflow KPI', fu
 
     // Ad-hoc side: two extras with manual KPI values that should sum into
     // the employee row's kpi_total.
-    AdHocTask::create(['name' => 'a', 'hours' => 2, 'kpi_point' => 10, 'assigned_to' => $engineer->id]);
-    AdHocTask::create(['name' => 'b', 'hours' => 1, 'kpi_point' => 5,  'assigned_to' => $engineer->id]);
+    AdHocTask::create(['name' => 'a', 'client_hours' => 2, 'kpi_point' => 10, 'assigned_to' => $engineer->id]);
+    AdHocTask::create(['name' => 'b', 'client_hours' => 1, 'kpi_point' => 5,  'assigned_to' => $engineer->id]);
 
     $res = $this->actingAs($admin)
         ->get('/reports')
@@ -192,7 +213,7 @@ test('employee with only ad-hoc tasks still appears in the reports table', funct
 
     // No workflow tasks at all — only an extra. Used to be filtered out
     // because the report grouped on workflow_tasks.assigned_to first.
-    AdHocTask::create(['name' => 'solo', 'hours' => 3, 'kpi_point' => 12, 'assigned_to' => $loner->id]);
+    AdHocTask::create(['name' => 'solo', 'client_hours' => 3, 'kpi_point' => 12, 'assigned_to' => $loner->id]);
 
     $res  = $this->actingAs($admin)->get('/reports')->assertOk();
     $row  = collect($res->viewData('employees'))->firstWhere('id', $loner->id);
@@ -207,7 +228,7 @@ test('employee with only ad-hoc tasks still appears in the reports table', funct
 test('marking employee_status done auto-stamps completed_at + lifecycle status', function () {
     $eng  = engineerUser();
     $task = AdHocTask::create([
-        'name' => 'Errand', 'hours' => 2, 'assigned_to' => $eng->id,
+        'name' => 'Errand', 'client_hours' => 2, 'assigned_to' => $eng->id,
     ]);
     expect($task->completed_at)->toBeNull();
     expect($task->status)->toBe('open');
@@ -228,7 +249,7 @@ test('marking employee_status done auto-stamps completed_at + lifecycle status',
 test('first flip to employee_status=in_progress auto-stamps started_at', function () {
     $eng  = engineerUser();
     $task = AdHocTask::create([
-        'name' => 'WIP', 'hours' => 2, 'assigned_to' => $eng->id,
+        'name' => 'WIP', 'client_hours' => 2, 'assigned_to' => $eng->id,
     ]);
     expect($task->started_at)->toBeNull();
 
@@ -243,7 +264,7 @@ test('admin un-completing a row clears completed_at', function () {
     $admin = adminUser();
     $eng   = engineerUser();
     $task  = AdHocTask::create([
-        'name' => 'Reopen me', 'hours' => 1, 'assigned_to' => $eng->id,
+        'name' => 'Reopen me', 'client_hours' => 1, 'assigned_to' => $eng->id,
         'status' => 'done', 'employee_status' => 'done',
         'started_at' => now()->subHour(), 'completed_at' => now()->subMinutes(10),
     ]);
@@ -260,7 +281,7 @@ test('admin directly setting status=done also stamps completed_at', function () 
     $admin = adminUser();
     $eng   = engineerUser();
     $task  = AdHocTask::create([
-        'name' => 'Marked done by admin', 'hours' => 1, 'assigned_to' => $eng->id,
+        'name' => 'Marked done by admin', 'client_hours' => 1, 'assigned_to' => $eng->id,
     ]);
 
     $this->actingAs($admin)

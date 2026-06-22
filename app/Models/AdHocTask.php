@@ -14,9 +14,12 @@ class AdHocTask extends Model
 {
     protected $fillable = [
         'assigned_to',
+        'client_id',
+        'tsr_id',
         'name',
         'description',
-        'hours',
+        'client_hours',
+        'actual_hours',
         'kpi_point',
         'assigned_date',
         'status',
@@ -28,7 +31,8 @@ class AdHocTask extends Model
 
     protected $casts = [
         'assigned_date' => 'date',
-        'hours'         => 'decimal:2',
+        'client_hours'  => 'decimal:2',
+        'actual_hours'  => 'decimal:2',
         'kpi_point'     => 'decimal:2',
         'opened_at'     => 'datetime',
         'started_at'    => 'datetime',
@@ -44,7 +48,7 @@ class AdHocTask extends Model
     protected $attributes = [
         'status'          => 'open',
         'employee_status' => 'to_do',
-        'hours'           => 0,
+        'client_hours'    => 0,
     ];
 
     protected static function booted(): void
@@ -98,5 +102,26 @@ class AdHocTask extends Model
     public function assignee(): BelongsTo
     {
         return $this->belongsTo(User::class, 'assigned_to');
+    }
+
+    /**
+     * The catalog TSR this extra was spun off from, if any. Null = free-form
+     * extra. Only used to remember the source + pre-fill hours on create; the
+     * extra carries its OWN raw client_hours / actual_hours after that (editing
+     * the TSR later does not retro-change a logged extra).
+     */
+    public function tsr(): BelongsTo
+    {
+        return $this->belongsTo(Tsr::class);
+    }
+
+    /**
+     * Optional client this extra belongs to — an existing client or a freshly
+     * created prospect. Null = pure office/internal extra. No project is
+     * created until the prospect is converted (see ClientController::convert).
+     */
+    public function client(): BelongsTo
+    {
+        return $this->belongsTo(client::class, 'client_id');
     }
 }

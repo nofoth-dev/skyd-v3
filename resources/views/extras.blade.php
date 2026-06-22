@@ -8,7 +8,7 @@
     // Managers see everyone's extras; everyone else sees their own queue.
     // This matches what /ad-hoc-tasks (index) returns server-side so the
     // page never shows a row the API won't let the user edit.
-    $rows = AdHocTask::with('assignee:id,name,role')
+    $rows = AdHocTask::with(['assignee:id,name,role', 'tsr:id,name', 'client:id,name,status'])
         ->when(! $canManage, fn ($q) => $q->where('assigned_to', $me?->id))
         ->latest('assigned_date')
         ->latest('id')
@@ -20,7 +20,13 @@
             'assigned_to'     => $t->assigned_to,
             'assignee_name'   => $t->assignee?->name,
             'assignee_role'   => $t->assignee?->role,
-            'hours'           => (float) ($t->hours ?? 0),
+            'tsr_id'          => $t->tsr_id,
+            'tsr_name'        => $t->tsr?->name,
+            'client_id'       => $t->client_id,
+            'client_name'     => $t->client?->name,
+            'client_status'   => $t->client?->status,
+            'client_hours'    => (float) ($t->client_hours ?? 0),
+            'actual_hours'    => $t->actual_hours !== null ? (float) $t->actual_hours : null,
             'kpi_point'       => $t->kpi_point !== null ? (float) $t->kpi_point : null,
             'assigned_date'   => optional($t->assigned_date)->format('Y-m-d'),
             'status'          => $t->status,
@@ -37,11 +43,31 @@
         ->get(['id', 'name', 'role'])
         ->map(fn ($u) => ['id' => (int) $u->id, 'name' => $u->name, 'role' => $u->role])
         ->all();
+
+    // TSR catalog for the "spin off a single TSR" picker. Selecting one
+    // pre-fills the task name + both hour bases (expect_hours -> Client h,
+    // actual_hours -> Actual h). The extra keeps its own raw copies after that.
+    $tsrs = \App\Models\Tsr::orderBy('name')
+        ->get(['id', 'name', 'expect_hours', 'actual_hours'])
+        ->map(fn ($t) => [
+            'id'           => (int) $t->id,
+            'name'         => $t->name,
+            'expect_hours' => (float) $t->expect_hours,
+            'actual_hours' => $t->actual_hours !== null ? (float) $t->actual_hours : null,
+        ])
+        ->all();
+
+    // Client roster for the "Existing client" target. Prospects are included
+    // (you can log more work against a prospect before converting it).
+    $clients = \App\Models\client::orderBy('name')
+        ->get(['id', 'name', 'status'])
+        ->map(fn ($c) => ['id' => (int) $c->id, 'name' => $c->name, 'status' => $c->status])
+        ->all();
 @endphp
 
 <x-layout heading="Extras" subheading="Standalone tasks — not tied to any project, workflow, or TSR. Count toward employee KPI.">
 
-    <div x-data="extrasPanel({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ $canManage ? 'true' : 'false' }})" class="space-y-5">
+    <div x-data="extrasPanel({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($tsrs) }}, {{ Js::from($clients) }}, {{ $canManage ? 'true' : 'false' }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="One-offs"
@@ -71,6 +97,62 @@
                     </button>
                 </div>
                 <div class="px-6 py-5 space-y-4">
+                    {{-- Who is this extra for? office (internal) / an existing
+                         client / a brand-new prospect (created on save). --}}
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">For</label>
+                        <div class="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 rounded-lg text-xs font-medium">
+                            <template x-for="opt in [{v:'office',l:'Office'},{v:'existing',l:'Existing client'},{v:'prospect',l:'New prospect'}]" :key="opt.v">
+                                <button type="button" @click="draft.target = opt.v; onTargetChange()"
+                                        class="rounded-md py-1.5 transition"
+                                        :class="draft.target === opt.v ? 'bg-white shadow text-slate-900' : 'text-slate-500 hover:text-slate-700'"
+                                        x-text="opt.l"></button>
+                            </template>
+                        </div>
+                    </div>
+                    <div x-show="draft.target === 'existing'" x-cloak>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">Client <span class="text-rose-500">*</span></label>
+                        <select x-model.number="draft.client_id"
+                                class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                            <option :value="null">— select client —</option>
+                            <template x-for="c in clients" :key="c.id">
+                                <option :value="c.id" x-text="c.name + (c.status === 'prospect' ? ' (prospect)' : '')"></option>
+                            </template>
+                        </select>
+                    </div>
+                    <div x-show="draft.target === 'prospect'" x-cloak class="grid grid-cols-2 gap-3">
+                        <div class="col-span-2">
+                            <label class="block text-xs font-medium text-slate-600 mb-1">New prospect name <span class="text-rose-500">*</span></label>
+                            <input x-model="draft.new_client_name" placeholder="e.g. Horizon Developments"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Email</label>
+                            <input type="email" x-model="draft.new_client_email"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1">Phone</label>
+                            <input x-model="draft.new_client_phone"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2">
+                        </div>
+                        <p class="col-span-2 text-[11px] text-slate-400">A <strong>prospect</strong> is created on save — convert it to a real client later from the Clients page.</p>
+                    </div>
+
+                    {{-- Optional: spin off a single TSR from the catalog. Picking
+                         one pre-fills the name + Client h / Actual h from the TSR,
+                         all still editable. The extra never joins a workflow. --}}
+                    <div>
+                        <label class="block text-xs font-medium text-slate-600 mb-1">From TSR
+                            <span class="text-slate-400 font-normal">(optional — pre-fills name + hours)</span></label>
+                        <select x-model.number="draft.tsr_id" @change="applyTsr()"
+                                class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-rose-400 focus:border-rose-400">
+                            <option :value="null">— free-form (no TSR) —</option>
+                            <template x-for="t in tsrs" :key="t.id">
+                                <option :value="t.id" x-text="t.name"></option>
+                            </template>
+                        </select>
+                    </div>
                     <div>
                         <label class="block text-xs font-medium text-slate-600 mb-1">Task name <span class="text-rose-500">*</span></label>
                         <input x-model="draft.name" placeholder="e.g. Re-organize archive room"
@@ -98,8 +180,13 @@
                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2">
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Raw hours — no factor math applies.">Hours</label>
-                            <input type="number" step="0.25" min="0" x-model.number="draft.hours"
+                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Client h (K) — the billed hours. Raw for extras (no factor math).">Client h</label>
+                            <input type="number" step="0.25" min="0" x-model.number="draft.client_hours"
+                                   class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Actual h — the firm's real effort. Raw for extras (no factor math).">Actual h</label>
+                            <input type="number" step="0.25" min="0" x-model.number="draft.actual_hours"
                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
                         </div>
                         <div>
@@ -112,7 +199,7 @@
                 </div>
                 <div class="px-6 py-3 border-t border-slate-100 flex items-center justify-end gap-2">
                     <button @click="cancelEdit()" class="text-xs text-slate-500 hover:text-slate-700 px-3 py-1.5">Cancel</button>
-                    <button @click="save()" :disabled="!draft.name || saving"
+                    <button @click="save()" :disabled="!draft.name || saving || (draft.target === 'existing' && !draft.client_id) || (draft.target === 'prospect' && !draft.new_client_name)"
                             class="text-xs font-medium text-white bg-rose-500 hover:bg-rose-600 disabled:opacity-50 rounded-lg px-3 py-1.5">
                         <span x-show="!saving">Save</span>
                         <span x-show="saving" x-cloak>Saving…</span>
@@ -129,7 +216,8 @@
                         <th class="px-3 py-2 text-left">Task</th>
                         <th class="px-3 py-2 text-left">Assignee</th>
                         <th class="px-3 py-2">Date</th>
-                        <th class="px-3 py-2 text-right">Hours</th>
+                        <th class="px-3 py-2 text-right">Client h</th>
+                        <th class="px-3 py-2 text-right">Actual h</th>
                         <th class="px-3 py-2 text-right">KPI</th>
                         <th class="px-3 py-2">Status</th>
                         <th class="px-3 py-2">Employee</th>
@@ -144,6 +232,15 @@
                             <td class="px-3 py-2">
                                 <div class="font-medium" x-text="row.name"></div>
                                 <div class="text-xs text-slate-500 line-clamp-1" x-text="row.description || ''"></div>
+                                <template x-if="row.tsr_name">
+                                    <div class="text-[10px] text-rose-500 mt-0.5">↳ TSR: <span x-text="row.tsr_name"></span></div>
+                                </template>
+                                <template x-if="row.client_name">
+                                    <div class="text-[10px] mt-0.5"
+                                         :class="row.client_status === 'prospect' ? 'text-amber-600' : 'text-emerald-600'">
+                                        <span x-text="row.client_status === 'prospect' ? '◐ prospect: ' : '● client: '"></span><span x-text="row.client_name"></span>
+                                    </div>
+                                </template>
                             </td>
                             <td class="px-3 py-2 text-slate-600">
                                 <span x-text="row.assignee_name || '— unassigned —'"></span>
@@ -152,7 +249,8 @@
                                 </template>
                             </td>
                             <td class="px-3 py-2 text-slate-500 tabular-nums" x-text="row.assigned_date ?? '—'"></td>
-                            <td class="px-3 py-2 text-right tabular-nums" x-text="row.hours.toFixed(2)"></td>
+                            <td class="px-3 py-2 text-right tabular-nums" x-text="row.client_hours.toFixed(2)"></td>
+                            <td class="px-3 py-2 text-right tabular-nums text-slate-500" x-text="row.actual_hours !== null ? row.actual_hours.toFixed(2) : '—'"></td>
                             <td class="px-3 py-2 text-right tabular-nums text-violet-700 font-medium">
                                 <span x-text="row.kpi_point !== null ? row.kpi_point.toFixed(2) : '—'"></span>
                             </td>
@@ -215,7 +313,7 @@
                         </tr>
                     </template>
                     <tr x-show="rows.length === 0">
-                        <td :colspan="{{ $canManage ? 8 : 7 }}" class="py-12 text-center text-slate-400">
+                        <td :colspan="{{ $canManage ? 9 : 8 }}" class="py-12 text-center text-slate-400">
                             @if($canManage)
                                 No extra tasks yet — click <strong>+ New extra</strong> to log one.
                             @else
@@ -229,20 +327,24 @@
     </div>
 
     <script>
-        function extrasPanel(initialRows, employees, canManage) {
+        function extrasPanel(initialRows, employees, tsrs, clients, canManage) {
             // Initial-draft shape inlined as a const so the object literal
             // below doesn't try to call `this.emptyDraft()` during its own
             // construction — `this` isn't bound to the panel object yet at
             // that point, which used to silently break Alpine init and
             // leave the entire page non-interactive (no working buttons).
             const initialDraft = () => ({
-                id: null, name: '', description: '', assigned_to: null,
-                hours: 0, kpi_point: null, assigned_date: null,
+                id: null, tsr_id: null, name: '', description: '', assigned_to: null,
+                client_hours: 0, actual_hours: null, kpi_point: null, assigned_date: null,
+                target: 'office', client_id: null,
+                new_client_name: '', new_client_email: '', new_client_phone: '',
             });
 
             return {
                 rows: initialRows.map(r => ({ ...r, _armed: false, _deleting: false, _armTimer: null })),
                 employees,
+                tsrs,
+                clients,
                 canManage,
                 modalOpen: false,
                 draft: initialDraft(),
@@ -258,7 +360,10 @@
                     this.modalOpen = true;
                 },
                 openEdit(row) {
-                    this.draft = { ...row };
+                    // Base on emptyDraft so the new-prospect fields exist even
+                    // for rows that were saved without them; pick the target
+                    // from whether the row already links a client.
+                    this.draft = { ...this.emptyDraft(), ...row, target: row.client_id ? 'existing' : 'office' };
                     this.error = '';
                     this.modalOpen = true;
                 },
@@ -266,6 +371,29 @@
                     this.modalOpen = false;
                     this.draft = this.emptyDraft();
                     this.error = '';
+                },
+
+                // Spin off a single TSR: pre-fill name + both hour bases from
+                // the catalog row. Name is only filled when still blank so a
+                // name the user already typed isn't clobbered. Actual h falls
+                // back to the TSR's Client h base when it has no separate value.
+                applyTsr() {
+                    const t = this.tsrs.find(x => x.id === this.draft.tsr_id);
+                    if (!t) return;
+                    if (!this.draft.name) this.draft.name = t.name;
+                    this.draft.client_hours = t.expect_hours;
+                    this.draft.actual_hours = t.actual_hours ?? t.expect_hours;
+                },
+
+                // Clear the fields that don't apply to the chosen target so a
+                // stale client_id / prospect name isn't submitted by accident.
+                onTargetChange() {
+                    if (this.draft.target !== 'existing') this.draft.client_id = null;
+                    if (this.draft.target !== 'prospect') {
+                        this.draft.new_client_name = '';
+                        this.draft.new_client_email = '';
+                        this.draft.new_client_phone = '';
+                    }
                 },
 
                 csrf() { return document.querySelector('meta[name=csrf-token]').content; },
@@ -311,7 +439,13 @@
                         assigned_to: api.assigned_to,
                         assignee_name: api.assignee?.name ?? null,
                         assignee_role: api.assignee?.role ?? null,
-                        hours: Number(api.hours ?? 0),
+                        tsr_id: api.tsr_id ?? null,
+                        tsr_name: api.tsr?.name ?? null,
+                        client_id: api.client_id ?? null,
+                        client_name: api.client?.name ?? null,
+                        client_status: api.client?.status ?? null,
+                        client_hours: Number(api.client_hours ?? 0),
+                        actual_hours: api.actual_hours !== null && api.actual_hours !== undefined ? Number(api.actual_hours) : null,
                         kpi_point: api.kpi_point !== null && api.kpi_point !== undefined ? Number(api.kpi_point) : null,
                         assigned_date: api.assigned_date ? String(api.assigned_date).slice(0, 10) : null,
                         status: api.status,

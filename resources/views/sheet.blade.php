@@ -251,9 +251,14 @@
             'pending_reason'         => null,
             'assigned_date'          => optional($t->assigned_date)?->format('Y-m-d'),
             'queue_order'            => null,
-            'expected_hours'         => $t->hours,
+            'expected_hours'         => $t->client_hours,
             'employee_hours_factor'  => 1.0,
             'lod_area_factor'        => 1.0,
+            // Actual h base = the extra's raw real-effort hours. Extras have no
+            // project, so every factor is 1.0 (case/priority/LOD/area don't apply).
+            'actual_base'            => $t->actual_hours !== null ? (float) $t->actual_hours : null,
+            'client_factor'          => 1.0,
+            'case_factor'            => 1.0,
             'client_expected_finish' => null,
             'actual_expected_finish' => null,
             // Ad-hoc has no scheduler / no R override field, but the
@@ -268,7 +273,7 @@
             'assignee_role'          => $t->assignee?->role,
             // KPI / Expected h come from the row itself, not FactorCalculator.
             'kpi_point'              => $t->kpi_point !== null ? (float) $t->kpi_point : null,
-            'expected_time_kpi'      => (float) $t->hours,
+            'expected_time_kpi'      => (float) $t->client_hours,
         ]);
 
     // Merge then sort to match the existing main-task ordering: queue_order
