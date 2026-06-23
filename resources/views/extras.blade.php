@@ -46,16 +46,23 @@
 
     // TSR catalog for the "spin off a single TSR" picker. Selecting one
     // pre-fills the task name + both hour bases (expect_hours -> Client h,
-    // actual_hours -> Actual h). The extra keeps its own raw copies after that.
+    // actual_hours -> Actual h) AND auto-scores KPI from the TSR baseline ×
+    // factor. The extra keeps its own raw copies after that.
     $tsrs = \App\Models\Tsr::orderBy('name')
-        ->get(['id', 'name', 'expect_hours', 'actual_hours'])
+        ->get(['id', 'name', 'expect_hours', 'actual_hours', 'factor', 'method'])
         ->map(fn ($t) => [
             'id'           => (int) $t->id,
             'name'         => $t->name,
             'expect_hours' => (float) $t->expect_hours,
             'actual_hours' => $t->actual_hours !== null ? (float) $t->actual_hours : null,
+            'factor'       => (float) ($t->factor ?? 1.0),
+            'method'       => (string) $t->method,
         ])
         ->all();
+
+    // KPI scale (KPI = hours × scale) — server-authoritative, mirrored here so
+    // the field auto-fills live as the user picks a TSR / edits Client h.
+    $kpiScale = (float) config('factors.kpi.scale', 4);
 
     // Client roster for the "Existing client" target. Prospects are included
     // (you can log more work against a prospect before converting it).
@@ -67,7 +74,7 @@
 
 <x-layout heading="Extras" subheading="Standalone tasks — not tied to any project, workflow, or TSR. Count toward employee KPI.">
 
-    <div x-data="extrasPanel({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($tsrs) }}, {{ Js::from($clients) }}, {{ $canManage ? 'true' : 'false' }})" class="space-y-5">
+    <div x-data="extrasPanel({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($tsrs) }}, {{ Js::from($clients) }}, {{ $canManage ? 'true' : 'false' }}, {{ $kpiScale }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="One-offs"
@@ -181,7 +188,7 @@
                         </div>
                         <div>
                             <label class="block text-xs font-medium text-slate-600 mb-1" title="Client h (K) — the billed hours. Raw for extras (no factor math).">Client h</label>
-                            <input type="number" step="0.25" min="0" x-model.number="draft.client_hours"
+                            <input type="number" step="0.25" min="0" x-model.number="draft.client_hours" @input="recomputeKpi()"
                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
                         </div>
                         <div>
@@ -190,8 +197,14 @@
                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
                         </div>
                         <div>
-                            <label class="block text-xs font-medium text-slate-600 mb-1" title="Manually-entered KPI points. Feeds into the employee performance report alongside workflow KPI.">KPI point</label>
-                            <input type="number" step="0.5" x-model.number="draft.kpi_point"
+                            <label class="text-xs font-medium text-slate-600 mb-1 flex items-center gap-1"
+                                   title="Auto-scored: from the TSR (baseline × 4 × factor) or, free-form, Client h × 4. Edit to override.">
+                                KPI point
+                                <span x-show="kpiAuto" class="text-[10px] font-normal text-emerald-600">auto</span>
+                                <button type="button" x-show="!kpiAuto" @click="kpiAuto = true; recomputeKpi()"
+                                        class="text-[10px] font-normal text-rose-500 hover:underline">reset auto</button>
+                            </label>
+                            <input type="number" step="0.5" x-model.number="draft.kpi_point" @input="kpiAuto = false"
                                    class="w-full text-sm border-slate-300 rounded-lg px-3 py-2 tabular-nums text-right">
                         </div>
                     </div>
@@ -327,7 +340,7 @@
     </div>
 
     <script>
-        function extrasPanel(initialRows, employees, tsrs, clients, canManage) {
+        function extrasPanel(initialRows, employees, tsrs, clients, canManage, kpiScale) {
             // Initial-draft shape inlined as a const so the object literal
             // below doesn't try to call `this.emptyDraft()` during its own
             // construction — `this` isn't bound to the panel object yet at
@@ -346,6 +359,11 @@
                 tsrs,
                 clients,
                 canManage,
+                kpiScale: Number(kpiScale) || 4,
+                // KPI auto-fills from the TSR / Client h while this is true; a
+                // manual edit to the KPI field flips it off so we stop clobbering
+                // the override. "reset auto" turns it back on.
+                kpiAuto: true,
                 modalOpen: false,
                 draft: initialDraft(),
                 saving: false,
@@ -356,6 +374,7 @@
                 },
                 openCreate() {
                     this.draft = this.emptyDraft();
+                    this.kpiAuto = true;   // fresh extra → auto-score from inputs
                     this.error = '';
                     this.modalOpen = true;
                 },
@@ -364,6 +383,7 @@
                     // for rows that were saved without them; pick the target
                     // from whether the row already links a client.
                     this.draft = { ...this.emptyDraft(), ...row, target: row.client_id ? 'existing' : 'office' };
+                    this.kpiAuto = false;  // respect the stored KPI; don't re-clobber on open
                     this.error = '';
                     this.modalOpen = true;
                 },
@@ -379,10 +399,32 @@
                 // back to the TSR's Client h base when it has no separate value.
                 applyTsr() {
                     const t = this.tsrs.find(x => x.id === this.draft.tsr_id);
-                    if (!t) return;
+                    // Clearing the TSR (back to free-form) → re-score off Client h.
+                    if (!t) { this.recomputeKpi(); return; }
                     if (!this.draft.name) this.draft.name = t.name;
                     this.draft.client_hours = t.expect_hours;
                     this.draft.actual_hours = t.actual_hours ?? t.expect_hours;
+                    this.recomputeKpi();
+                },
+
+                // Mirror AdHocTaskController::resolveKpi so the field shows the
+                // value the server will store. From a TSR: baseline × scale ×
+                // factor (no project ⇒ no area, case Normal). Free-form: Client
+                // h × scale. Skipped once the user overrides KPI by hand.
+                recomputeKpi() {
+                    if (!this.kpiAuto) return;
+                    const t = this.draft.tsr_id ? this.tsrs.find(x => x.id === this.draft.tsr_id) : null;
+                    let kpi;
+                    if (t) {
+                        if ((t.method || '').toLowerCase() === 'leave' || !(t.expect_hours > 0)) {
+                            kpi = null;
+                        } else {
+                            kpi = (t.expect_hours || 0) * this.kpiScale * (t.factor ?? 1);
+                        }
+                    } else {
+                        kpi = (Number(this.draft.client_hours) || 0) * this.kpiScale;
+                    }
+                    this.draft.kpi_point = kpi === null ? null : Math.round(kpi * 100) / 100;
                 },
 
                 // Clear the fields that don't apply to the chosen target so a

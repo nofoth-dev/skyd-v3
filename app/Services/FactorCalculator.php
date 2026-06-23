@@ -195,22 +195,36 @@ class FactorCalculator
      */
     public function kpiPoint(WorkflowTask $task): ?float
     {
-        $baseline = (float) ($task->tsr?->expect_hours ?? 0);
+        return $this->kpiPointRaw(
+            (float) ($task->tsr?->expect_hours ?? 0),
+            (float) ($task->tsr?->factor ?? 1.0),
+            (string) ($task->case ?? 'Normal'),
+            $task->workflow?->project?->area,
+            (string) ($task->tsr?->method ?? '')
+        );
+    }
+
+    /**
+     * The KPI Point formula on raw inputs — the single source of truth shared
+     * by workflow tasks (kpiPoint above) and TSR-linked ad-hoc extras, which
+     * have no project (area null) and no case (Normal). Mirrors the sheet's
+     * column-O IF ladder exactly.
+     *
+     * @param  string    $case   workflow_tasks.case value (Normal/edit/redesign)
+     * @param  int|null  $area   projects.area: null/0 → no-area branch, -1 → "—"
+     *                           sentinel (strips every multiplier), >0 → linear.
+     */
+    public function kpiPointRaw(float $baseline, float $tsrFactor, string $case, ?int $area, string $method): ?float
+    {
         if ($baseline <= 0) {
             return null;
         }
-
-        $method = strtolower((string) ($task->tsr?->method ?? ''));
-        if ($method === 'leave') {
+        if (strtolower($method) === 'leave') {
             return null;
         }
 
-        $scale     = (float) config('factors.kpi.scale', 4);
-        $base      = $baseline * $scale;
-        $area      = $task->workflow?->project?->area;
-        $areaBase  = (float) config('factors.kpi.area_baseline', 400);
-        $areaSpan  = (float) config('factors.kpi.area_span', 800);
-        $tsrFactor = (float) ($task->tsr?->factor ?? 1.0);
+        $scale = (float) config('factors.kpi.scale', 4);
+        $base  = $baseline * $scale;
 
         // "-" sentinel: project explicitly says area doesn't apply. The
         // sheet's M="-" branch strips every multiplier — keep parity here.
@@ -218,14 +232,17 @@ class FactorCalculator
             return round($base, 2);
         }
 
-        $caseFactor = $this->caseFactor($task->case ?? 'Normal');
+        $caseFactor = $this->caseFactor($case !== '' ? $case : 'Normal');
 
         // Area missing / zero — sheet collapses this to the area=400 result.
+        // (This is also the branch every ad-hoc extra takes — no project.)
         if ($area === null || $area <= 0) {
             return round($base * $tsrFactor * $caseFactor, 2);
         }
 
-        $areaAdj = 1 + (((float) $area - $areaBase) / $areaSpan);
+        $areaBase = (float) config('factors.kpi.area_baseline', 400);
+        $areaSpan = (float) config('factors.kpi.area_span', 800);
+        $areaAdj  = 1 + (((float) $area - $areaBase) / $areaSpan);
 
         return round($base * $areaAdj * $tsrFactor * $caseFactor, 2);
     }

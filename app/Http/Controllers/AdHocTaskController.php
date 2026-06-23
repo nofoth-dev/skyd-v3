@@ -6,6 +6,7 @@ use App\Models\AdHocTask;
 use App\Models\client;
 use App\Models\Tsr;
 use App\Models\User;
+use App\Services\FactorCalculator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -58,6 +59,41 @@ class AdHocTaskController extends Controller
         }
     }
 
+    /**
+     * KPI for an extra. An explicit numeric value always wins (the form's
+     * auto-fill, or a manual override). Otherwise it's computed:
+     *   - from a TSR  → the same KPI Point formula as a workflow task, on the
+     *     TSR baseline × factor (extras have no project ⇒ no area, case Normal).
+     *   - free-form   → Client h × kpi_scale (so Expected h = Client h).
+     * `$existing` supplies the fallback tsr_id / client_hours on an update
+     * where the request didn't resend them.
+     */
+    private function resolveKpi(array $data, ?AdHocTask $existing = null): ?float
+    {
+        if (array_key_exists('kpi_point', $data) && $data['kpi_point'] !== null) {
+            return (float) $data['kpi_point'];
+        }
+
+        $scale = (float) config('factors.kpi.scale', 4);
+        $tsrId = array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $existing?->tsr_id;
+
+        if (! empty($tsrId) && ($tsr = Tsr::find($tsrId))) {
+            return app(FactorCalculator::class)->kpiPointRaw(
+                (float) $tsr->expect_hours,
+                (float) ($tsr->factor ?? 1.0),
+                'Normal',          // extras carry no case
+                null,              // …and no project ⇒ no area
+                (string) $tsr->method
+            );
+        }
+
+        $clientHours = array_key_exists('client_hours', $data)
+            ? (float) $data['client_hours']
+            : (float) ($existing?->client_hours ?? 0);
+
+        return round($clientHours * $scale, 2);
+    }
+
     public function index(): JsonResponse
     {
         $user = Auth::user();
@@ -102,6 +138,9 @@ class AdHocTaskController extends Controller
         // Reject an assignee whose role can't own work (e.g. a BD, or a
         // non-finance accountant) — same rule as workflow tasks.
         $this->assertAssigneeRoleFits($data['assigned_to'] ?? null, $data['tsr_id'] ?? null);
+
+        // Auto-score the extra: from the TSR if one is picked, else Client h × 4.
+        $data['kpi_point'] = $this->resolveKpi($data);
 
         // Inline "new prospect": when no existing client is picked but new
         // prospect details were typed, create the prospect client and link it.
@@ -185,6 +224,12 @@ class AdHocTaskController extends Controller
             array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $adHocTask->assigned_to,
             array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $adHocTask->tsr_id,
         );
+
+        // Re-score only when a KPI input is actually in play (TSR swap, Client h
+        // edit, or an explicit kpi_point) — a name-only edit leaves KPI alone.
+        if (array_key_exists('tsr_id', $data) || array_key_exists('client_hours', $data) || array_key_exists('kpi_point', $data)) {
+            $data['kpi_point'] = $this->resolveKpi($data, $adHocTask);
+        }
 
         $adHocTask->update($data);
         return response()->json($adHocTask->fresh()->load(['assignee:id,name,role', 'tsr:id,name', 'client:id,name,status']));

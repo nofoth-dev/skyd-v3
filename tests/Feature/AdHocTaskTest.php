@@ -371,3 +371,61 @@ test('an engineer is a valid extra assignee', function () {
         ->assertCreated()
         ->assertJsonPath('assigned_to', $eng->id);
 });
+
+// ============================================================
+// Auto-scored KPI — from the TSR formula, else Client h × scale.
+// ============================================================
+test('creating from a TSR auto-scores KPI = baseline × 4 × factor', function () {
+    $tsr = Tsr::create([
+        'name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall',
+        'expect_hours' => 8, 'factor' => 1.5, 'case' => 'Normal',
+    ]);
+
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'One-off', 'tsr_id' => $tsr->id, 'client_hours' => 8])
+        ->assertCreated()
+        ->assertJsonPath('kpi_point', '48.00'); // 8 × 4 × 1.5
+});
+
+test('creating a free-form extra auto-scores KPI = Client h × 4', function () {
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'Tidy archive', 'client_hours' => 5])
+        ->assertCreated()
+        ->assertJsonPath('kpi_point', '20.00'); // 5 × 4
+});
+
+test('an explicit kpi_point overrides the auto score', function () {
+    $tsr = Tsr::create(['name' => 'P', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'case' => 'Normal']);
+
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'x', 'tsr_id' => $tsr->id, 'client_hours' => 8, 'kpi_point' => 99])
+        ->assertCreated()
+        ->assertJsonPath('kpi_point', '99.00');
+});
+
+test('a leave-method TSR scores no KPI', function () {
+    $tsr = Tsr::create(['name' => 'Day off', 'kind' => 'main', 'method' => 'leave', 'expect_hours' => 8, 'case' => 'Normal']);
+
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'Leave', 'tsr_id' => $tsr->id, 'client_hours' => 8])
+        ->assertCreated()
+        ->assertJsonPath('kpi_point', null);
+});
+
+test('updating Client h on a free-form extra re-scores KPI', function () {
+    $task = AdHocTask::create(['name' => 'x', 'client_hours' => 2, 'kpi_point' => 8]);
+
+    $this->actingAs(adminUser())
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['client_hours' => 10])
+        ->assertOk()
+        ->assertJsonPath('kpi_point', '40.00'); // 10 × 4 (kpi_point not resent → recomputed)
+});
+
+test('a name-only update leaves the stored KPI untouched', function () {
+    $task = AdHocTask::create(['name' => 'x', 'client_hours' => 2, 'kpi_point' => 99]);
+
+    $this->actingAs(adminUser())
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['name' => 'renamed'])
+        ->assertOk()
+        ->assertJsonPath('kpi_point', '99.00');
+});
