@@ -102,7 +102,12 @@ class Project extends Model
             // ->workflow (caching a null relation) BEFORE creating the workflow,
             // so the cached relation would be a stale null here.
             $workflow = $project->workflow()->where('status', 'pending')->first();
-            $workflow?->start();
+            // Only start a workflow that actually has tasks — Workflow::start()
+            // throws DomainException on an empty one, which would otherwise
+            // bubble up as a 500 on an unrelated project update.
+            if ($workflow && $workflow->tasks()->exists()) {
+                $workflow->start();
+            }
         });
     }
 

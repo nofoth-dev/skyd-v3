@@ -79,13 +79,20 @@ test('admin sees a done task and its next task per project', function () {
         ->assertSee('STRC. Design');   // next task in line
 });
 
-test('the decision queue hides work the engineer has NOT finished yet', function () {
-    coordFixture(); // task A is in_progress but employee_status is still to_do
+test('the board surfaces UNASSIGNED active work for assignment, but hides assigned in-progress work', function () {
+    $f = coordFixture(); // task A is in_progress and UNASSIGNED
 
+    // Unassigned active leaf → surfaced so it can never be stranded.
     $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    $row  = collect($rows)->firstWhere('project', 'Tower P');
+    expect($row)->not->toBeNull();
+    expect($row['needs_assignment'])->toBeTrue();
+    expect($row['ready'])->toBeFalse();
 
-    // Nothing awaiting a decision — A isn't engineer-done.
-    expect(collect($rows)->firstWhere('project', 'Tower P'))->toBeNull();
+    // Once owned (engineer working, not yet done) → hidden; not a decision yet.
+    $f['a']->update(['assigned_to' => coordEngineer()->id]);
+    $rows2 = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    expect(collect($rows2)->firstWhere('project', 'Tower P'))->toBeNull();
 });
 
 // ============================================================

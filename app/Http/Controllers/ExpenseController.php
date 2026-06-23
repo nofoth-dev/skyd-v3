@@ -15,8 +15,8 @@ use Illuminate\Validation\Rule;
  * Project expense ledger — MVP slice of Phase 8 (Expenses).
  *
  * Money OUT for a specific project: fuel for a site visit, supplier
- * receipt, taxi to a client meeting, etc. Read access mirrors payments
- * (admin/PM/accountant); write access is accountant-only.
+ * receipt, taxi to a client meeting, etc. Read access is admin + accountant
+ * (see User::canViewExpenses); write access is accountant-only.
  *
  * Scoped to a project — all four routes take a {project} param.
  * Firm-wide expenses (rent, payroll) are out of scope for this MVP.
@@ -33,7 +33,7 @@ class ExpenseController extends Controller
     private function authorizeView(): void
     {
         if (! Auth::user()?->canViewExpenses()) {
-            throw new AuthorizationException('Only admin, PM or accountant can view expenses.');
+            throw new AuthorizationException('Only admin or accountant can view expenses.');
         }
     }
 

@@ -159,6 +159,14 @@ class Subtask extends Model
                 $scheduler->recomputeAssigneeQueue($sub->assigned_to);
             }
         });
+
+        // Mirror WorkflowTask::deleting — recursively delete this subtask's
+        // reworks so deleting a rework-origin never leaves orphans whose
+        // reworked_from_id goes null (which would silently fold the ex-rework
+        // back into the equal-K slice and drift the parent's hour/KPI split).
+        static::deleting(function (Subtask $sub) {
+            $sub->reworks()->each(fn (Subtask $rework) => $rework->delete());
+        });
     }
 
     public function parent(): BelongsTo

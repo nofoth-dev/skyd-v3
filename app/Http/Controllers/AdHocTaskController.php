@@ -4,12 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Models\AdHocTask;
 use App\Models\client;
+use App\Models\Tsr;
+use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * CRUD + status flow for ad-hoc tasks.
@@ -24,6 +27,35 @@ class AdHocTaskController extends Controller
     private function canManage(): bool
     {
         return Auth::user()?->hasRole('admin', 'pm') ?? false;
+    }
+
+    /**
+     * Reject assigning an extra to a role that can't own work (mirrors
+     * WorkflowTaskController::assertAssigneeRoleFits) — otherwise a BD or a
+     * non-finance accountant could be put on a task and ReportController would
+     * credit KPI hours to the wrong role.
+     */
+    private function assertAssigneeRoleFits(?int $assigneeId, ?int $tsrId): void
+    {
+        if (! $assigneeId) {
+            return;
+        }
+        $user = User::with('secondaryRoles')->find($assigneeId);
+        if (! $user) {
+            return;
+        }
+        $tsr = $tsrId ? Tsr::find($tsrId) : null;
+        $isAccountantTask = $tsr && in_array(strtolower((string) $tsr->method), ['finance', 'accounting'], true);
+        $allowed = $isAccountantTask
+            ? ['engineer', 'freelancer', 'pm', 'admin', 'accountant']
+            : ['engineer', 'freelancer', 'pm', 'admin'];
+
+        if (! $user->hasRole(...$allowed)) {
+            throw ValidationException::withMessages([
+                'assigned_to' => "{$user->name} ({$user->role}) can't own an extra task. Pick an engineer, freelancer or PM"
+                    . ($isAccountantTask ? ' (or accountant for finance/accounting tasks)' : '') . '.',
+            ]);
+        }
     }
 
     public function index(): JsonResponse
@@ -67,6 +99,10 @@ class AdHocTaskController extends Controller
             'employee_status' => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
         ]);
 
+        // Reject an assignee whose role can't own work (e.g. a BD, or a
+        // non-finance accountant) — same rule as workflow tasks.
+        $this->assertAssigneeRoleFits($data['assigned_to'] ?? null, $data['tsr_id'] ?? null);
+
         // Inline "new prospect": when no existing client is picked but new
         // prospect details were typed, create the prospect client and link it.
         // Wrapped in a transaction so a failed task insert never leaves an
@@ -94,6 +130,14 @@ class AdHocTaskController extends Controller
 
     public function show(AdHocTask $adHocTask): JsonResponse
     {
+        // Mirror index()'s scoping: non-managers may only read their OWN extra
+        // (otherwise any authenticated user could GET another employee's hours/
+        // KPI + the eager-loaded client/prospect contact details).
+        $user = Auth::user();
+        if (! $this->canManage() && (int) $adHocTask->assigned_to !== (int) ($user?->id)) {
+            throw new AuthorizationException('You can only view your own extra tasks.');
+        }
+
         return response()->json($adHocTask->load(['assignee:id,name,role', 'tsr:id,name', 'client:id,name,status']));
     }
 
@@ -133,6 +177,14 @@ class AdHocTaskController extends Controller
             'status'          => ['sometimes', Rule::in(['open', 'in_progress', 'done', 'cancelled'])],
             'employee_status' => ['sometimes', Rule::in(['to_do', 'in_progress', 'done'])],
         ]);
+
+        // Re-validate the (possibly new) assignee against the (possibly new) TSR.
+        // Fall back to the row's current values for whichever field isn't being
+        // touched, so a name-only edit doesn't re-trip on an already-set owner.
+        $this->assertAssigneeRoleFits(
+            array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $adHocTask->assigned_to,
+            array_key_exists('tsr_id', $data) ? $data['tsr_id'] : $adHocTask->tsr_id,
+        );
 
         $adHocTask->update($data);
         return response()->json($adHocTask->fresh()->load(['assignee:id,name,role', 'tsr:id,name', 'client:id,name,status']));

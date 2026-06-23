@@ -137,3 +137,18 @@ test('engineer cannot convert a prospect', function () {
         ->postJson("/clients/{$prospect->id}/convert", ['template_id' => $tpl->id])
         ->assertForbidden();
 });
+
+test('convert rejects a non-sentinel non-positive area (matches ProjectController guard)', function () {
+    $prospect = ClientModel::create(['name' => 'P', 'status' => 'prospect']);
+    $tpl      = goldTemplate();
+
+    $this->actingAs(managerUser())
+        ->postJson("/clients/{$prospect->id}/convert", ['template_id' => $tpl->id, 'area' => 0])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['area']);
+
+    // -1 sentinel ("doesn't apply") is still accepted.
+    $this->actingAs(managerUser())
+        ->postJson("/clients/{$prospect->id}/convert", ['template_id' => $tpl->id, 'area' => -1])
+        ->assertCreated();
+});

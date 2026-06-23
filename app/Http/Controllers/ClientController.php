@@ -100,7 +100,13 @@ class ClientController extends Controller
             'template_id'    => ['required', 'exists:workflow_templates,id'],
             'project_name'   => ['nullable', 'string', 'max:255'],
             'lod'            => ['sometimes', Rule::in(['200', '300', '400'])],
-            'area'           => ['sometimes', 'integer'],
+            'area'           => ['sometimes', 'integer', function ($attribute, $value, $fail) {
+                // Same sentinel as ProjectController: -1 = "doesn't apply", else
+                // a positive m² figure. Without this a convert could seed area=0.
+                if ((int) $value !== -1 && (int) $value < 1) {
+                    $fail('Area must be at least 1 m² (or -1 to mark as not applicable).');
+                }
+            }],
             'priority'       => ['sometimes', Rule::in(['standard', 'priority', 'critical'])],
             'address'        => ['nullable', 'string', 'max:255'],
             'contract_value' => ['nullable', 'numeric', 'min:0'],

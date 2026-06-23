@@ -79,6 +79,12 @@ class AdHocTask extends Model
                 if ($task->employee_status === 'done' && $task->status !== 'done' && $task->status !== 'cancelled') {
                     $task->status = 'done';
                 }
+                // Reverse mirror: admin setting status=done directly should also
+                // flip employee_status, or reports/UI keyed off employee_status
+                // misclassify a finished row as still to-do.
+                if ($task->status === 'done' && $task->employee_status !== 'done') {
+                    $task->employee_status = 'done';
+                }
             }
 
             // Transition: → in_progress (first start).

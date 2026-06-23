@@ -123,12 +123,15 @@ class CoordinationController extends Controller
                 ? ($unit->tsr?->notification_cycle ?? $openTask->tsr?->notification_cycle)
                 : $unit->tsr?->notification_cycle;
 
-            // DECISION QUEUE: this board only surfaces units the engineer has
-            // marked done (or a container phase whose subtasks are all settled)
-            // — i.e. work awaiting the manager's approve / edit / redesign call.
-            // Still-in-progress work isn't shown; it isn't a decision yet.
-            $ready = $unit->employee_status === 'done' || ! $assignable;
-            if (! $ready) {
+            // The board surfaces work that needs a MANAGER action:
+            //  - DECISION: a unit the engineer marked done (or a container phase
+            //    whose subtasks are all settled) — awaiting approve/edit/redesign.
+            //  - ASSIGNMENT: an active leaf with no owner (e.g. a just-auto-started
+            //    first task) — without this it would be stranded with no surface
+            //    to assign it. Plain in-progress, already-owned work is hidden.
+            $ready           = $unit->employee_status === 'done' || ! $assignable;
+            $needsAssignment = $assignable && $unit->assigned_to === null && $unit->employee_status !== 'done';
+            if (! $ready && ! $needsAssignment) {
                 continue;
             }
 
@@ -161,6 +164,7 @@ class CoordinationController extends Controller
                 'employee_status'          => $unit->employee_status,
                 'employee_done_at'         => optional($unit->employee_done_at)->toIso8601String(),
                 'ready'                    => $ready,
+                'needs_assignment'         => $needsAssignment,
             ]);
         }
 

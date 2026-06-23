@@ -36,7 +36,7 @@ Route::post('/logout', [AuthController::class, 'logout'])
     ->name('logout');
 
 // Authenticated app
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', \App\Http\Middleware\EnsureNotBlocked::class])->group(function () {
     Route::view('/',              'dashboard')->name('dashboard');
     Route::view('/crm',           'crm')->name('crm');
     Route::view('/sheet',         'sheet')->name('sheet');

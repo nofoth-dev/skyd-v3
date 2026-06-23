@@ -300,3 +300,74 @@ test('GET /extras renders the page for an authenticated user', function () {
         ->assertOk()
         ->assertSee('Extras');
 });
+
+// ============================================================
+// Audit fixes
+// ============================================================
+test('an engineer cannot read someone else\'s extra task via show', function () {
+    $mine   = engineerUser();
+    $theirs = engineerUser();
+    $task   = AdHocTask::create(['name' => 'private', 'client_hours' => 1, 'assigned_to' => $theirs->id]);
+
+    $this->actingAs($mine)->getJson("/ad-hoc-tasks/{$task->id}")->assertForbidden();
+    $this->actingAs($theirs)->getJson("/ad-hoc-tasks/{$task->id}")->assertOk(); // own row is fine
+    $this->actingAs(adminUser())->getJson("/ad-hoc-tasks/{$task->id}")->assertOk(); // manager sees all
+});
+
+test('admin setting status=done syncs employee_status=done (no misclassification)', function () {
+    $eng  = engineerUser();
+    $task = AdHocTask::create(['name' => 'x', 'client_hours' => 1, 'assigned_to' => $eng->id]);
+
+    $this->actingAs(adminUser())->patchJson("/ad-hoc-tasks/{$task->id}", ['status' => 'done'])->assertOk();
+
+    expect($task->fresh()->employee_status)->toBe('done');
+});
+
+test('a blocked user is logged out on the next authenticated request', function () {
+    $u = engineerUser();
+    $u->forceFill(['is_blocked' => true])->save();
+
+    $this->actingAs($u)->get('/sheet')->assertRedirect('/login');
+    $this->actingAs($u)->getJson('/ad-hoc-tasks')->assertForbidden();
+});
+
+// ============================================================
+// Assignee role-fit — mirror WorkflowTaskController so a BD (or any
+// non-working role) can't be put on an extra and silently collect KPI.
+// ============================================================
+test('assigning an extra to a business developer is rejected (422)', function () {
+    $bd = User::create([
+        'name' => 'Biz Dev', 'email' => 'bd_' . uniqid() . '@x.test',
+        'password' => 'x', 'role' => 'business developer',
+    ]);
+
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'Pitch', 'client_hours' => 1, 'assigned_to' => $bd->id])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['assigned_to']);
+});
+
+test('re-assigning an existing extra onto a BD is rejected (422)', function () {
+    $eng  = engineerUser();
+    $bd   = User::create([
+        'name' => 'Biz Dev', 'email' => 'bd_' . uniqid() . '@x.test',
+        'password' => 'x', 'role' => 'business developer',
+    ]);
+    $task = AdHocTask::create(['name' => 'x', 'client_hours' => 1, 'assigned_to' => $eng->id]);
+
+    $this->actingAs(adminUser())
+        ->patchJson("/ad-hoc-tasks/{$task->id}", ['assigned_to' => $bd->id])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['assigned_to']);
+
+    expect($task->fresh()->assigned_to)->toBe($eng->id); // unchanged
+});
+
+test('an engineer is a valid extra assignee', function () {
+    $eng = engineerUser();
+
+    $this->actingAs(adminUser())
+        ->postJson('/ad-hoc-tasks', ['name' => 'Site visit', 'client_hours' => 1, 'assigned_to' => $eng->id])
+        ->assertCreated()
+        ->assertJsonPath('assigned_to', $eng->id);
+});

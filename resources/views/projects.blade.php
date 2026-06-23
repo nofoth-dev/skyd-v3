@@ -299,7 +299,7 @@
                 {{-- Modal body --}}
                 <div class="px-6 py-5 overflow-y-auto space-y-3">
                     <div x-show="startAssignLoading" x-cloak class="text-xs text-slate-400 italic py-4 text-center">Loading…</div>
-                    <template x-for="unit in startAssignUnits" :key="unit.unit_id">
+                    <template x-for="unit in startAssignUnits" :key="(unit.is_subtask ? 's' : 't') + '-' + unit.unit_id">
                         <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 py-2 border-b border-slate-100 last:border-0">
                             <div class="sm:w-56 shrink-0 text-sm font-medium text-slate-700">
                                 <span x-show="unit.is_subtask" class="text-slate-400">↳ </span>

@@ -107,15 +107,20 @@
                             {{-- Assignee --}}
                             <td class="px-3 py-2">
                                 <template x-if="row.assignable && canManage">
-                                    <select x-model="row.assigned_to" @change="assign(row)"
-                                            x-init="$nextTick(() => { $el.value = row.assigned_to })"
-                                            :class="row.assigned_to ? 'text-slate-700' : 'text-amber-600'"
-                                            class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded text-sm focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
-                                        <option value="">— Unassigned —</option>
-                                        <template x-for="u in eligibleFor(row.tsr_id, row.assigned_to)" :key="u.id">
-                                            <option :value="u.id" x-text="u.name"></option>
+                                    <div>
+                                        <select x-model="row.assigned_to" @change="assign(row)"
+                                                x-init="$nextTick(() => { $el.value = row.assigned_to })"
+                                                :class="row.assigned_to ? 'text-slate-700' : 'text-amber-600'"
+                                                class="bg-transparent border-0 px-1 py-0.5 -mx-1 rounded text-sm focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
+                                            <option value="">— assign (best first) —</option>
+                                            <template x-for="u in rankedFor(row.tsr_id, row.assigned_to)" :key="u.id">
+                                                <option :value="u.id" x-text="u.name + delayLabel(u)"></option>
+                                            </template>
+                                        </select>
+                                        <template x-if="row.needs_assignment">
+                                            <span class="block text-[9px] uppercase tracking-wide text-amber-600 mt-0.5">needs assignment</span>
                                         </template>
-                                    </select>
+                                    </div>
                                 </template>
                                 <template x-if="!row.assignable || !canManage">
                                     <span class="text-sm" :class="row.assignee_name ? 'text-slate-700' : 'text-slate-400'"
@@ -140,7 +145,7 @@
                                         {{-- Pre-assign: the next task itself, or each subtask child. --}}
                                         <template x-if="canManage && row.next_units && row.next_units.length">
                                             <div class="mt-1 space-y-1">
-                                                <template x-for="u in row.next_units" :key="u.unit_id">
+                                                <template x-for="u in row.next_units" :key="(u.is_subtask ? 's' : 't') + '-' + u.unit_id">
                                                     <div class="flex items-center gap-1">
                                                         <template x-if="u.is_subtask">
                                                             <span class="text-[10px] text-indigo-400 shrink-0 max-w-[7rem] truncate" :title="u.name" x-text="'↳ ' + u.name"></span>
@@ -166,9 +171,18 @@
                             {{-- Actions --}}
                             <td class="px-3 py-2 whitespace-nowrap text-right">
                                 @if($canManage)
-                                    <button @click="approve(row)" class="text-xs px-2 py-0.5 text-emerald-600 hover:underline" title="Mark this unit done and open the next.">Approve</button>
-                                    <button @click="rework(row, 'edit')" class="text-xs px-2 py-0.5 text-amber-600 hover:underline" title="Spawn an edit rework (original kept).">Edit</button>
-                                    <button @click="rework(row, 'redesign')" class="text-xs px-2 py-0.5 text-rose-600 hover:underline" title="Spawn a redesign rework (original kept).">Redesign</button>
+                                    {{-- approve/edit/redesign only once the engineer has finished;
+                                         a needs-assignment row just wants an owner first. --}}
+                                    <template x-if="row.ready">
+                                        <span class="whitespace-nowrap">
+                                            <button @click="approve(row)" class="text-xs px-2 py-0.5 text-emerald-600 hover:underline" title="Mark this unit done and open the next.">Approve</button>
+                                            <button @click="rework(row, 'edit')" class="text-xs px-2 py-0.5 text-amber-600 hover:underline" title="Spawn an edit rework (original kept).">Edit</button>
+                                            <button @click="rework(row, 'redesign')" class="text-xs px-2 py-0.5 text-rose-600 hover:underline" title="Spawn a redesign rework (original kept).">Redesign</button>
+                                        </span>
+                                    </template>
+                                    <template x-if="!row.ready">
+                                        <span class="text-[10px] uppercase tracking-wide text-amber-600">assign to start</span>
+                                    </template>
                                 @else
                                     <span class="text-xs text-slate-400">—</span>
                                 @endif

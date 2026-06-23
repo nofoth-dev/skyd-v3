@@ -18,7 +18,7 @@
     $pendingByProject = WorkflowTask::with(['tsr:id,name,method', 'workflow:id,project_id'])
         ->where('status', 'open')
         ->whereHas('tsr', fn ($q) => $q
-            ->where('method', 'Finance')
+            ->whereIn('method', ['Finance', 'accounting'])
             ->orWhereRaw('LOWER(name) LIKE ?', ['%payment%']))
         ->get()
         ->groupBy(fn (WorkflowTask $t) => $t->workflow?->project_id);
