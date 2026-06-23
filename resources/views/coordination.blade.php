@@ -5,14 +5,14 @@
     $canManage = auth()->user()?->hasRole('admin', 'pm') ?? false;
 @endphp
 
-<x-layout heading="Coordination" subheading="The open task + the next task in every active project — chase, send, and sign off in one place">
+<x-layout heading="Coordination" subheading="Tasks engineers have marked done — approve, edit or redesign, and pre-assign what's next to the strongest performer">
 
-    <div x-data="coordinationGrid({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($tsrs) }}, {{ Js::from($tsrEligibility) }})" class="space-y-5">
+    <div x-data="coordinationGrid({{ Js::from($rows) }}, {{ Js::from($employees) }}, {{ Js::from($tsrs) }}, {{ Js::from($tsrEligibility) }}, {{ Js::from($delayStats) }})" class="space-y-5">
 
         <x-page-hero
             eyebrow="Delivery oversight"
-            title='What is <span class="text-gradient">open now</span>, and what is next.'
-            subtitle="One row per project: the unit being worked on, who owns it, the client-promised date, and the reminder cycle — with approve / edit / redesign on tap."
+            title='Finished work, <span class="text-gradient">awaiting your call</span>.'
+            subtitle="Each row is a unit the engineer marked done — approve / edit / redesign, and pre-assign the next task to whoever is least delayed on that exact task type."
             tone="indigo">
         </x-page-hero>
 
@@ -149,9 +149,9 @@
                                                                 x-init="$nextTick(() => { $el.value = u.assigned_to })"
                                                                 :class="u.assigned_to ? 'text-slate-700' : 'text-amber-600'"
                                                                 class="bg-transparent border border-slate-200 px-1 py-0.5 rounded text-[11px] focus:bg-white focus:ring-1 focus:ring-sky-400 focus:outline-none">
-                                                            <option value="">— assign —</option>
-                                                            <template x-for="emp in eligibleFor(u.tsr_id, u.assigned_to)" :key="emp.id">
-                                                                <option :value="emp.id" x-text="emp.name"></option>
+                                                            <option value="">— assign (best first) —</option>
+                                                            <template x-for="emp in rankedFor(u.tsr_id, u.assigned_to)" :key="emp.id">
+                                                                <option :value="emp.id" x-text="emp.name + delayLabel(emp)"></option>
                                                             </template>
                                                         </select>
                                                     </div>
@@ -177,7 +177,7 @@
                     </template>
                     <tr x-show="rows.length === 0">
                         <td colspan="9" class="py-12 text-center text-slate-400">
-                            Nothing open right now. When a project has a task open for work, it shows here with its next task and a one-click sign-off.
+                            Nothing awaiting a decision. When an engineer marks a task done, it shows here for approve / edit / redesign — with the next task ready to pre-assign.
                         </td>
                     </tr>
                 </tbody>
@@ -186,12 +186,13 @@
     </div>
 
     <script>
-    function coordinationGrid(initial, employees, tsrs, tsrEligibility) {
+    function coordinationGrid(initial, employees, tsrs, tsrEligibility, delayStats) {
         return {
             rows: initial.map(r => ({ ...r, _saving: false })),
             employees,
             tsrs,
             tsrEligibility,
+            delayStats,
             // Mirrors the server-side admin/PM gate. Real authorization is still
             // enforced on every /tasks/* and /subtasks/* endpoint.
             canManage: {{ $canManage ? 'true' : 'false' }},
@@ -229,6 +230,45 @@
                     if (current) base = [{ ...current, name: current.name + ' (current)' }, ...base];
                 }
                 return base;
+            },
+
+            // Eligible employees for a TSR, decorated with their average delay on
+            // THAT specific TSR and sorted best (least delay) first — so the
+            // manager picks the strongest performer for this exact task (someone
+            // can be sharp on one TSR yet chronically late on another). Employees
+            // with no history on the TSR sort to the bottom.
+            rankedFor(tsrId, keepAssignedId = null) {
+                const stats = this.delayStats[String(tsrId)] || {};
+                const decorated = this.eligibleFor(tsrId, keepAssignedId).map(u => {
+                    const s = stats[String(u.id)];
+                    return {
+                        ...u,
+                        avgDelay: s ? s.avg : null,
+                        delayCount: s ? s.count : 0,
+                        _isCurrent: keepAssignedId != null && String(u.id) === String(keepAssignedId),
+                    };
+                });
+                return decorated.sort((a, b) => {
+                    // Pin the already-assigned person to the top — never bury the current pick.
+                    if (a._isCurrent !== b._isCurrent) return a._isCurrent ? -1 : 1;
+                    // "Reliable" = a real average over >= 2 samples. One-off and
+                    // no-history sort below, so a single lucky finish can't crown
+                    // an engineer over a well-sampled steady performer.
+                    const ra = a.avgDelay !== null && a.delayCount >= 2;
+                    const rb = b.avgDelay !== null && b.delayCount >= 2;
+                    if (ra !== rb) return ra ? -1 : 1;
+                    const ha = a.avgDelay !== null, hb = b.avgDelay !== null;
+                    if (ha !== hb) return ha ? -1 : 1;    // some history before none
+                    if (a.avgDelay === null) return 0;
+                    return a.avgDelay - b.avgDelay;         // least delay first
+                });
+            },
+            delayLabel(u) {
+                if (u.avgDelay === null) return ' — no history';
+                const d = u.avgDelay;
+                const tag = d > 0 ? `${d}d late` : (d < 0 ? `${Math.abs(d)}d early` : 'on time');
+                const thin = u.delayCount < 2 ? ' · low data' : '';
+                return ` — avg ${tag} (${u.delayCount})${thin}`;
             },
 
             // ----- Reminder cycle ring -----

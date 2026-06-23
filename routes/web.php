@@ -10,6 +10,7 @@ use App\Http\Controllers\HolidayController;
 use App\Http\Controllers\ProjectController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ReworkController;
+use App\Http\Controllers\StartAssignmentController;
 use App\Http\Controllers\RulesController;
 use App\Http\Controllers\TsrController;
 use App\Http\Controllers\NotificationController;
@@ -105,6 +106,7 @@ Route::middleware('auth')->group(function () {
     Route::delete('/notifications/{id}',      [NotificationController::class, 'destroy'])->name('notifications.destroy');
 
     Route::apiResource('projects', ProjectController::class);
+    Route::get('projects/{project}/start-units', [StartAssignmentController::class, 'units'])->name('projects.start-units');
     Route::apiResource('clients',  ClientController::class);
     Route::post('clients/{client}/convert', [ClientController::class, 'convert'])->name('clients.convert');
     Route::post('/tsrs/reorder',   [TsrController::class, 'reorder'])->name('tsrs.reorder');

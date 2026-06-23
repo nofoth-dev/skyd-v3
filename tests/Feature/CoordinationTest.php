@@ -67,15 +67,25 @@ test('engineers cannot view the coordination board', function () {
     $this->actingAs(coordEngineer())->get('/coordination')->assertForbidden();
 });
 
-test('admin sees the open task and the next task per project', function () {
-    coordFixture();
+test('admin sees a done task and its next task per project', function () {
+    $f = coordFixture();
+    $f['a']->update(['employee_status' => 'done']); // engineer finished → enters the decision queue
 
     $this->actingAs(coordAdmin())
         ->get('/coordination')
         ->assertOk()
         ->assertSee('Tower P')
-        ->assertSee('Sales Meeting')   // open task (TSR name)
+        ->assertSee('Sales Meeting')   // the just-finished task (TSR name)
         ->assertSee('STRC. Design');   // next task in line
+});
+
+test('the decision queue hides work the engineer has NOT finished yet', function () {
+    coordFixture(); // task A is in_progress but employee_status is still to_do
+
+    $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+
+    // Nothing awaiting a decision — A isn't engineer-done.
+    expect(collect($rows)->firstWhere('project', 'Tower P'))->toBeNull();
 });
 
 // ============================================================
@@ -84,6 +94,7 @@ test('admin sees the open task and the next task per project', function () {
 
 test('the next task is offered as a single assignable unit when it has no subtasks', function () {
     $f = coordFixture();
+    $f['a']->update(['employee_status' => 'done']); // surfaces the row in the decision queue
 
     $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
     $row  = collect($rows)->firstWhere('project', 'Tower P');
@@ -96,6 +107,7 @@ test('the next task is offered as a single assignable unit when it has no subtas
 
 test('a next task with subtasks offers its CHILDREN for assignment, never the parent phase', function () {
     $f = coordFixture();
+    $f['a']->update(['employee_status' => 'done']); // surfaces the row in the decision queue
     // The next phase (B) owns two subtasks — the units we actually assign.
     $s1 = \App\Models\Subtask::create(['task_id' => $f['b']->id, 'tsr_id' => $f['nextTsr']->id, 'name' => 'B-1', 'order' => 0, 'case' => 'Normal', 'status' => 'locked']);
     $s2 = \App\Models\Subtask::create(['task_id' => $f['b']->id, 'tsr_id' => $f['nextTsr']->id, 'name' => 'B-2', 'order' => 1, 'case' => 'Normal', 'status' => 'locked']);
@@ -108,6 +120,26 @@ test('a next task with subtasks offers its CHILDREN for assignment, never the pa
     expect($unitIds)->toContain($s1->id)->toContain($s2->id);
     expect($unitIds)->not->toContain($f['b']->id);          // never the container phase
     expect(collect($row['next_units'])->every(fn ($u) => $u['is_subtask'] === true))->toBeTrue();
+});
+
+test('delayStats carries each employee average delay per TSR (drives the best-first picker)', function () {
+    $eng    = coordEngineer();
+    $tsr    = Tsr::create(['name' => 'Survey', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 8, 'case' => 'Normal']);
+    $client = ClientModel::create(['name' => 'D']);
+    $proj   = Project::create(['client_id' => $client->id, 'name' => 'DP', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $wf     = Workflow::create(['project_id' => $proj->id, 'name' => 'W', 'status' => 'in_progress']);
+
+    // Two DONE tasks of this TSR by the engineer: delays 2 and 4 → avg 3.0.
+    // forceFill + saveQuietly so the scheduler cascade doesn't recompute S.
+    foreach ([2, 4] as $i => $d) {
+        $t = WorkflowTask::create(['workflow_id' => $wf->id, 'name' => "T{$i}", 'tsr_id' => $tsr->id, 'case' => 'Normal', 'assigned_to' => $eng->id, 'status' => 'done']);
+        $t->forceFill(['delay_working_days' => $d])->saveQuietly();
+    }
+
+    $stats = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('delayStats');
+
+    expect($stats[(string) $tsr->id][(string) $eng->id]['avg'])->toBe(3.0);
+    expect($stats[(string) $tsr->id][(string) $eng->id]['count'])->toBe(2);
 });
 
 // ============================================================

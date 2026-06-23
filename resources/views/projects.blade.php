@@ -269,6 +269,63 @@
             </div>
         </div>
 
+        {{-- ============ Assign the first task modal ============
+             When a project gets a start_date the workflow auto-starts the first
+             task UNASSIGNED. project-detail is read-only and Coordination only
+             shows engineer-done work, so this is the one place to pick who
+             starts each unit. Opens after a start_date lands (create / inline). --}}
+        <div x-show="startAssignOpen" x-cloak
+             x-transition.opacity
+             class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6">
+            <div @click.outside="startAssignOpen = false"
+                 x-transition:enter="transition ease-out duration-200"
+                 x-transition:enter-start="opacity-0 translate-y-4 scale-95"
+                 x-transition:enter-end="opacity-100 translate-y-0 scale-100"
+                 class="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+
+                {{-- Modal header --}}
+                <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                    <div>
+                        <h2 class="text-base font-semibold tracking-tight">
+                            Assign the first task — <span x-text="startAssignName"></span>
+                        </h2>
+                        <p class="text-xs text-slate-500 mt-0.5">Pick who starts each unit (ranked best-first by delay on that exact task type).</p>
+                    </div>
+                    <button @click="startAssignOpen = false" class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100">
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+
+                {{-- Modal body --}}
+                <div class="px-6 py-5 overflow-y-auto space-y-3">
+                    <div x-show="startAssignLoading" x-cloak class="text-xs text-slate-400 italic py-4 text-center">Loading…</div>
+                    <template x-for="unit in startAssignUnits" :key="unit.unit_id">
+                        <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 py-2 border-b border-slate-100 last:border-0">
+                            <div class="sm:w-56 shrink-0 text-sm font-medium text-slate-700">
+                                <span x-show="unit.is_subtask" class="text-slate-400">↳ </span>
+                                <span x-text="unit.name"></span>
+                            </div>
+                            <select x-model="unit.assigned_to" @change="assignStartUnit(unit)"
+                                    class="flex-1 text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                <option value="">— assign (best first) —</option>
+                                <template x-for="r in unit.ranked" :key="r.id">
+                                    <option :value="r.id" x-text="r.name + startDelayLabel(r)"></option>
+                                </template>
+                            </select>
+                        </div>
+                    </template>
+                </div>
+
+                {{-- Modal footer --}}
+                <div class="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2 bg-slate-50/50">
+                    <button @click="startAssignOpen = false"
+                            class="text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:scale-[1.02] rounded-xl px-5 py-2 shadow-lg shadow-violet-500/20 transition">
+                        Done
+                    </button>
+                </div>
+            </div>
+        </div>
+
         {{-- ============ Grid ============ --}}
         <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2">
             <div class="overflow-x-auto">
@@ -462,6 +519,11 @@
             saving: false,
             error: '',
             draft: blank(),
+            // "Assign the first task" modal — opens after a start_date lands.
+            startAssignOpen: false,
+            startAssignName: '',
+            startAssignUnits: [],
+            startAssignLoading: false,
             resetDraft() { this.draft = blank(); this.error = ''; },
             cancel() { this.adding = false; this.resetDraft(); },
             csrf() { return document.querySelector('meta[name=csrf-token]').content; },
@@ -469,6 +531,10 @@
             async create() {
                 this.error = '';
                 this.saving = true;
+                // Captured before cancel() resets the draft — if the project
+                // launched with a start_date, its workflow auto-starts the
+                // first task unassigned, so we follow up with the assign modal.
+                const hadStartDate = !!this.draft.start_date;
                 try {
                     const payload = Object.fromEntries(
                         Object.entries(this.draft)
@@ -504,6 +570,7 @@
                         _statusSnapshot: fresh.status,
                     });
                     this.cancel();
+                    if (hadStartDate) this.openStartAssign(fresh.id);
                 } catch (e) {
                     this.error = e.message;
                 } finally {
@@ -542,10 +609,68 @@
                         row.status = fresh?.status ?? row[field];
                         row._statusSnapshot = row.status;
                     }
+                    // Setting a start_date auto-starts the workflow's first task
+                    // unassigned — follow up with the assign modal so it doesn't
+                    // sit ownerless.
+                    if (field === 'start_date' && row.start_date) {
+                        this.openStartAssign(row.project_id ?? row.id);
+                    }
                 } catch (e) {
                     toast(e.message, "error");
                     if (field === 'status') row.status = row._statusSnapshot; // revert dropdown
                 } finally { row._saving = false; }
+            },
+
+            // ---- Assign the first task ----------------------------------
+            // The backend's start-units endpoint returns the unit(s) that the
+            // workflow auto-opened, each with a ranked list of eligible
+            // engineers (best-first by historical delay on that TSR).
+            async openStartAssign(projectId) {
+                this.startAssignLoading = true;
+                try {
+                    const res = await fetch(`/projects/${projectId}/start-units`, {
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) throw new Error(`Could not load assignment options (HTTP ${res.status}).`);
+                    const data = await res.json();
+                    if (!data.needs_assignment) return; // already assigned / nothing to do
+                    this.startAssignUnits = (data.units ?? []).map(u => ({ ...u, assigned_to: '' }));
+                    this.startAssignName = data.project ?? '';
+                    this.startAssignOpen = true;
+                } catch (e) {
+                    toast(e.message, "error");
+                } finally {
+                    this.startAssignLoading = false;
+                }
+            },
+
+            async assignStartUnit(unit) {
+                const endpoint = unit.is_subtask ? `/subtasks/${unit.unit_id}` : `/tasks/${unit.unit_id}`;
+                try {
+                    const res = await fetch(endpoint, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ assigned_to: unit.assigned_to === '' ? null : unit.assigned_to }),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        const msg = body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : `Assign failed (HTTP ${res.status}).`);
+                        throw new Error(msg);
+                    }
+                    // success — keep the current selection
+                } catch (e) {
+                    toast(e.message, "error");
+                }
+            },
+
+            // Decorates each ranked engineer with their historical delay on this
+            // exact task type. avg_delay is signed working-days (negative = early).
+            startDelayLabel(r) {
+                if (r.avg_delay === null) return ' — no history';
+                const d = r.avg_delay > 0
+                    ? `${r.avg_delay}d late`
+                    : (r.avg_delay < 0 ? `${Math.abs(r.avg_delay)}d early` : 'on time');
+                return ` — avg ${d} (${r.count})${r.count < 2 ? ' · low data' : ''}`;
             },
 
             // First click on the trash icon flips the row into "armed" state

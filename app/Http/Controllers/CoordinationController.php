@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\Project;
+use App\Models\Subtask;
 use App\Models\Tsr;
 use App\Models\User;
+use App\Models\WorkflowTask;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -121,6 +123,15 @@ class CoordinationController extends Controller
                 ? ($unit->tsr?->notification_cycle ?? $openTask->tsr?->notification_cycle)
                 : $unit->tsr?->notification_cycle;
 
+            // DECISION QUEUE: this board only surfaces units the engineer has
+            // marked done (or a container phase whose subtasks are all settled)
+            // — i.e. work awaiting the manager's approve / edit / redesign call.
+            // Still-in-progress work isn't shown; it isn't a decision yet.
+            $ready = $unit->employee_status === 'done' || ! $assignable;
+            if (! $ready) {
+                continue;
+            }
+
             $rows->push([
                 'project_id'               => $project->id,
                 'project'                  => $project->name,
@@ -149,7 +160,7 @@ class CoordinationController extends Controller
                 // ready so it floats up and doesn't show a misleading "working" badge.
                 'employee_status'          => $unit->employee_status,
                 'employee_done_at'         => optional($unit->employee_done_at)->toIso8601String(),
-                'ready'                    => $unit->employee_status === 'done' || ! $assignable,
+                'ready'                    => $ready,
             ]);
         }
 
@@ -186,9 +197,50 @@ class CoordinationController extends Controller
             (string) $t->id => $t->eligibleUsers->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
         ]);
 
+        // Per-(TSR, employee) average DELAY — the "how late is this person, on
+        // THIS task type specifically" signal that drives the next-task picker
+        // (someone can be sharp on one TSR yet chronically late on another).
+        // Averages stored delay_working_days (column S, working days past the
+        // client-promised P) across every DONE task + subtask of that TSR. Both
+        // tables share the same tsr_id, so we sum/count across both then average.
+        $delayAgg = []; // "tsrId|userId" => ['sum' => float, 'count' => int]
+        $accumulate = function ($rows) use (&$delayAgg) {
+            foreach ($rows as $r) {
+                $key = $r->tsr_id . '|' . $r->assigned_to;
+                $delayAgg[$key]['sum']   = ($delayAgg[$key]['sum'] ?? 0) + (float) $r->total_delay;
+                $delayAgg[$key]['count'] = ($delayAgg[$key]['count'] ?? 0) + (int) $r->cnt;
+            }
+        };
+        // NB: a tsr_id is either main-kind or subtask-kind in the catalog, never
+        // both, so pooling WorkflowTask + Subtask rows by raw tsr_id never blends
+        // two different task types. reworked_from_id rows (re-do work) are
+        // excluded so a long edit/redesign doesn't inflate an engineer's average
+        // for an upcoming clean run — we rank on first-pass performance.
+        $delayQuery = fn ($model) => $model::query()
+            ->where('status', 'done')
+            ->whereNull('reworked_from_id')
+            ->whereNotNull('assigned_to')
+            ->whereNotNull('tsr_id')
+            ->whereNotNull('delay_working_days')
+            ->selectRaw('tsr_id, assigned_to, SUM(delay_working_days) as total_delay, COUNT(*) as cnt')
+            ->groupBy('tsr_id', 'assigned_to')
+            ->get();
+        $accumulate($delayQuery(WorkflowTask::class));
+        $accumulate($delayQuery(Subtask::class));
+
+        $delayStats = []; // [tsrId][userId] => ['avg' => float|null, 'count' => int]
+        foreach ($delayAgg as $key => $v) {
+            [$tsrId, $userId] = explode('|', $key);
+            $delayStats[(string) $tsrId][(string) $userId] = [
+                'avg'   => $v['count'] ? round($v['sum'] / $v['count'], 1) : null,
+                'count' => $v['count'],
+            ];
+        }
+
         return view('coordination', [
             'rows'           => $rows->values(),
             'employees'      => $employees,
+            'delayStats'     => $delayStats,
             'tsrs'           => $tsrs,
             'tsrEligibility' => $tsrEligibility,
         ]);

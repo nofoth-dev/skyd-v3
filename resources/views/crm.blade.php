@@ -312,6 +312,62 @@
             </div>
         </div>
 
+        {{-- "Assign the first task" modal — opened after a start_date lands on
+             a project. The workflow auto-starts the first task UNASSIGNED, and
+             project-detail is read-only, so this is the only place to give it
+             an owner. Candidates are ranked best-first by historical delay on
+             that exact task type. Each select auto-saves on change. --}}
+        <div x-show="startAssignOpen" x-cloak x-transition.opacity
+             class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+             @keydown.escape.window="closeStartAssign()">
+            <div class="bg-white rounded-2xl shadow-xl w-full max-w-lg p-5" @click.outside="closeStartAssign()">
+                <div class="mb-4">
+                    <h3 class="text-sm font-semibold tracking-tight text-slate-800">
+                        Assign the first task — <span class="font-bold" x-text="startAssignProject"></span>
+                    </h3>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        Pick who starts each unit (ranked best-first by delay on that exact task type).
+                    </p>
+                </div>
+
+                <div class="space-y-3 max-h-[60vh] overflow-y-auto -mx-1 px-1">
+                    <template x-for="unit in startAssignUnits" :key="`${unit.is_subtask ? 's' : 't'}-${unit.unit_id}`">
+                        <div class="rounded-xl border border-slate-200 p-3">
+                            <div class="flex items-center justify-between mb-1.5">
+                                <span class="text-sm font-medium text-slate-800">
+                                    <template x-if="unit.is_subtask"><span class="text-indigo-400 mr-1">↳</span></template>
+                                    <span x-text="unit.name"></span>
+                                </span>
+                                <template x-if="unit._saved">
+                                    <span class="text-[11px] text-emerald-600 inline-flex items-center gap-0.5">
+                                        <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                        saved
+                                    </span>
+                                </template>
+                            </div>
+                            <select x-model="unit.assigned_to" @change="assignStartUnit(unit)"
+                                    class="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-sky-400 focus:border-sky-400 focus:outline-none transition">
+                                <option value="">— assign (best first) —</option>
+                                <template x-for="r in unit.ranked" :key="r.id">
+                                    <option :value="r.id" x-text="r.name + startDelayLabel(r)"></option>
+                                </template>
+                            </select>
+                        </div>
+                    </template>
+                    <template x-if="startAssignUnits.length === 0">
+                        <p class="text-xs text-slate-400 text-center py-4">Nothing to assign.</p>
+                    </template>
+                </div>
+
+                <div class="mt-4 flex items-center justify-end">
+                    <button @click="closeStartAssign()"
+                            class="text-sm font-medium text-white bg-sky-500 hover:bg-sky-600 rounded-lg px-4 py-2 transition">
+                        Done
+                    </button>
+                </div>
+            </div>
+        </div>
+
         {{-- The grid --}}
         <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden lift-in lift-in-2">
             <div class="overflow-x-auto">
@@ -573,6 +629,14 @@
             holdTarget: null,
             holdDraft: { reason: '', until: '' },
             holdError: '',
+            // "Assign the first task" modal state. Opened after a start_date
+            // lands on a project (create or inline edit) — the workflow
+            // auto-starts the first task UNASSIGNED, and this is the only place
+            // to give it an owner.
+            startAssignOpen: false,
+            startAssignProject: '',
+            startAssignUnits: [],
+            startAssignLoading: false,
             clientDraft: { name: '', email: '', phone: '' },
             // template_id is required at create time — initialized to null
             // so the Save button stays disabled until the user picks one.
@@ -640,6 +704,9 @@
                     // A status change (incl. resume) can be rewritten server-side
                     // and clears hold metadata — trust the returned project.
                     if (field === 'status') this.hydrateRow(row, await res.json().catch(() => null));
+                    // Setting a start_date auto-starts the workflow's first task
+                    // UNASSIGNED — pop the assign modal so it gets an owner.
+                    if (field === 'start_date' && value) this.openStartAssign(row.project_id);
                 } catch (e) {
                     toast(e.message, "error");
                     if (field === 'status') row.project_status = row._statusSnapshot; // revert dropdown
@@ -724,15 +791,87 @@
             async createProject() {
                 this.error = '';
                 try {
+                    const hadStart = !!this.projectDraft.start_date;
                     const payload = Object.fromEntries(Object.entries(this.projectDraft).filter(([,v]) => v !== '' && v !== null));
                     const res = await fetch('/projects', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
                         body: JSON.stringify(payload),
                     });
-                    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'failed');
+                    const created = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(created.message || 'failed');
+                    // If the project was created with a start_date its workflow
+                    // auto-started the first task UNASSIGNED — open the assign
+                    // modal (which reloads on close) instead of reloading now,
+                    // so the manager can give that first task an owner.
+                    const newId = created.id ?? created.project?.id;
+                    if (hadStart && newId) {
+                        this.addingProject = false;
+                        await this.openStartAssign(newId);
+                        // openStartAssign no-ops (no modal) when nothing needs
+                        // assignment — reload so the new project shows up.
+                        if (!this.startAssignOpen) location.reload();
+                        return;
+                    }
                     location.reload();
                 } catch (e) { this.error = e.message; }
+            },
+
+            // ── "Assign the first task" modal ────────────────────────────────
+            // Fetch the start-units for a project. If the backend says nothing
+            // needs assignment, do nothing (don't open). Otherwise seed each
+            // unit with an empty selection and open the modal.
+            async openStartAssign(projectId) {
+                this.startAssignLoading = true;
+                try {
+                    const res = await fetch(`/projects/${projectId}/start-units`, {
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) throw new Error('Could not load tasks to assign.');
+                    const data = await res.json();
+                    if (!data.needs_assignment) return;
+                    this.startAssignProject = data.project ?? '';
+                    this.startAssignUnits = (data.units ?? []).map(u => ({ ...u, assigned_to: '', _saved: false }));
+                    this.startAssignOpen = true;
+                } catch (e) {
+                    toast(e.message, "error");
+                } finally {
+                    this.startAssignLoading = false;
+                }
+            },
+
+            // Human label for a candidate's delay history on this exact task type.
+            startDelayLabel(r) {
+                if (r.avg_delay === null) return ' — no history';
+                const d = r.avg_delay;
+                const phrase = d > 0 ? `${d}d late` : (d < 0 ? `${Math.abs(d)}d early` : 'on time');
+                return ` — avg ${phrase} (${r.count})${r.count < 2 ? ' · low data' : ''}`;
+            },
+
+            // Persist one unit's assignment. Routes to /tasks or /subtasks based
+            // on is_subtask; '' means unassign (null).
+            async assignStartUnit(unit) {
+                const endpoint = unit.is_subtask ? `/subtasks/${unit.unit_id}` : `/tasks/${unit.unit_id}`;
+                try {
+                    const res = await fetch(endpoint, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                        body: JSON.stringify({ assigned_to: unit.assigned_to === '' ? null : unit.assigned_to }),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.message || (body.errors ? Object.values(body.errors).flat().join(' ') : 'Could not assign.'));
+                    }
+                    unit._saved = true;
+                } catch (e) {
+                    toast(e.message, "error");
+                }
+            },
+
+            closeStartAssign() {
+                this.startAssignOpen = false;
+                this.startAssignUnits = [];
+                this.startAssignProject = '';
             },
         };
     }
