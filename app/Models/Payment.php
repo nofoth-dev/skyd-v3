@@ -120,17 +120,24 @@ class Payment extends Model
                     && $this->normalizeLabel($t->tsr->name ?? $t->name) === $label)
                 ->values();
 
-            // Ambiguity defers to manual closure — never guess which phase.
+            // Ambiguity defers to manual closure — never guess which phase, but
+            // flag it so the milestone doesn't stall silently on the board.
             if ($tasks->count() > 1) {
                 report(new \RuntimeException(
                     "Payment #{$this->id} ('{$this->label}') matched {$tasks->count()} open "
                     . "financial tasks in project {$projectId}; auto-close skipped for manual resolution."
                 ));
+                $this->notifyUnmatchedReceipt($projectId);
                 return;
             }
 
             $task = $tasks->first();
             if (! $task) {
+                // No label match. If the project still has an OPEN financial
+                // milestone, the receipt almost certainly belongs to it — ping
+                // the accountant + managers to close it by hand so it never
+                // stalls hidden on the coordination board (the original bug).
+                $this->notifyUnmatchedReceipt($projectId);
                 return;
             }
 
@@ -147,6 +154,48 @@ class Payment extends Model
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    /**
+     * Ping the accountant + admin/PM that a receipt landed but couldn't
+     * auto-close a milestone — only when the project actually still has an
+     * OPEN financial milestone (otherwise it's a plain ad-hoc receipt with no
+     * phase to chase, and a notification would be noise). Routes the bell to
+     * the project detail where "Mark phase done" lives.
+     */
+    private function notifyUnmatchedReceipt(int $projectId): void
+    {
+        $hasOpenFinancialTask = WorkflowTask::query()
+            ->whereHas('workflow', fn ($q) => $q->where('project_id', $projectId))
+            ->whereIn('status', ['open', 'in_progress'])
+            ->with('tsr')
+            ->get()
+            ->contains(fn (WorkflowTask $t) => $t->isFinancialTask());
+
+        if (! $hasOpenFinancialTask) {
+            return;
+        }
+
+        $project = Project::with('client:id,name')->find($projectId);
+        if (! $project) {
+            return;
+        }
+
+        $recipients = \App\Models\User::query()
+            ->where(function ($q) {
+                $q->whereIn('role', ['accountant', 'admin', 'pm'])
+                  ->orWhereHas('secondaryRoles', fn ($r) => $r->whereIn('role', ['accountant', 'admin', 'pm']));
+            })
+            ->get();
+
+        if ($recipients->isEmpty()) {
+            return;
+        }
+
+        \Illuminate\Support\Facades\Notification::send(
+            $recipients,
+            new \App\Notifications\PaymentUnmatchedReceiptNotification($this, $project)
+        );
     }
 
     private function normalizeLabel(?string $value): string

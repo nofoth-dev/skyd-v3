@@ -7,7 +7,9 @@ use App\Models\User;
 use App\Models\Workflow;
 use App\Models\WorkflowTask;
 use App\Models\client as ClientModel;
+use App\Notifications\PaymentUnmatchedReceiptNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
 
 uses(RefreshDatabase::class);
 
@@ -208,4 +210,75 @@ test('money-bearing fields stay frozen after the receipt auto-closes the phase',
         ->assertJsonPath('frozen_fields', ['amount']);
 
     expect($s['finance']->fresh()->status)->toBe('done'); // phase unaffected
+});
+
+// ============================================================
+// Safety net — a receipt that can't auto-close a milestone still
+// surfaces (notification), so nothing stalls silently (item 3 gap).
+// ============================================================
+test('an unmatched label with an open milestone pings accountant + managers', function () {
+    Notification::fake();
+    $s = paymentScenario(); // open accounting milestone "2nd Payment" exists
+
+    // Label the accountant typed doesn't match the TSR name.
+    Payment::create(['project_id' => $s['project']->id, 'label' => 'Final 50 percent', 'amount' => 1000])
+        ->update(['received_at' => now()]);
+
+    expect(in_array($s['finance']->fresh()->status, ['open', 'in_progress'], true))->toBeTrue(); // not closed
+    Notification::assertSentTo(
+        User::where('email', 'acct@x.test')->first(),
+        PaymentUnmatchedReceiptNotification::class
+    );
+});
+
+test('an ambiguous match also pings (deferred to manual closure)', function () {
+    Notification::fake();
+    $s = paymentScenario();
+
+    $dupTsr = Tsr::create(['name' => '2nd Payment', 'kind' => 'main', 'method' => 'accounting', 'expect_hours' => 8, 'case' => 'Normal']);
+    $dup = WorkflowTask::create([
+        'workflow_id' => $s['workflow']->id, 'name' => '2nd Payment', 'status' => 'locked',
+        'tsr_id' => $dupTsr->id, 'case' => 'Normal', 'order' => 3, 'assigned_date' => '2026-05-06',
+    ]);
+    $dup->status = 'in_progress';
+    $dup->saveQuietly();
+
+    Payment::create(['project_id' => $s['project']->id, 'label' => '2nd payment', 'amount' => 1000])
+        ->update(['received_at' => now()]);
+
+    Notification::assertSentTo(User::where('email', 'acct@x.test')->first(), PaymentUnmatchedReceiptNotification::class);
+});
+
+test('a plain ad-hoc receipt (no open financial milestone) pings nobody', function () {
+    Notification::fake();
+    $s = paymentScenario();
+
+    // Close the only milestone first so no open financial task remains.
+    Payment::create(['project_id' => $s['project']->id, 'label' => '2nd payment', 'amount' => 1000])
+        ->update(['received_at' => now()]);
+    expect($s['finance']->fresh()->status)->toBe('done');
+
+    // A second, unrelated receipt with no milestone left to chase → no
+    // unmatched ping (cascade notifications from the first close are expected).
+    Payment::create(['project_id' => $s['project']->id, 'label' => 'Misc reimbursement', 'amount' => 50])
+        ->update(['received_at' => now()]);
+
+    Notification::assertNotSentTo(
+        User::where('email', 'acct@x.test')->first(),
+        PaymentUnmatchedReceiptNotification::class
+    );
+});
+
+test('a matched receipt that auto-closes sends no unmatched ping', function () {
+    Notification::fake();
+    $s = paymentScenario();
+
+    Payment::create(['project_id' => $s['project']->id, 'label' => '2nd payment', 'amount' => 1000])
+        ->update(['received_at' => now()]);
+
+    expect($s['finance']->fresh()->status)->toBe('done');
+    Notification::assertNotSentTo(
+        User::where('email', 'acct@x.test')->first(),
+        PaymentUnmatchedReceiptNotification::class
+    );
 });
