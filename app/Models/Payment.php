@@ -35,6 +35,125 @@ class Payment extends Model
         'sort_order'      => 'integer',
     ];
 
+    protected static function booted(): void
+    {
+        // When an instalment is marked received, auto-close the matching open
+        // financial workflow task (the payment-milestone phase the accountant
+        // was chasing) so the project advances without a separate manual "Mark
+        // phase done". Covers BOTH paths that stamp received_at: the quick
+        // markReceived button and the form PATCH in PaymentController::update.
+        //
+        // One-directional: clearing received_at (un-receiving, a correction)
+        // never re-opens a phase — reversing a settled workflow from the ledger
+        // would be destructive. Best-effort + isolated (see the helper): a held
+        // project or any workflow-side error must NEVER roll back the money write.
+        static::updated(function (Payment $payment) {
+            if (! $payment->wasChanged('received_at')) {
+                return;
+            }
+            // Only the null → received transition. getOriginal() still reflects
+            // the pre-save value inside the `updated` event (syncOriginal runs
+            // after), so a non-null original means it was already received.
+            if ($payment->getOriginal('received_at') !== null) {
+                return;
+            }
+            if ($payment->received_at === null) {
+                return; // this change cleared receipt, not set it
+            }
+            $payment->closeMatchingFinancialTask();
+        });
+    }
+
+    /**
+     * Best-effort: close the open financial workflow task this instalment
+     * settles. Matched by normalized name equality (lowercase + trimmed +
+     * collapsed whitespace) between the payment `label` and the task's TSR
+     * name — conservative on purpose. The auto-created "Won Contract - NN"
+     * payments carry label === tsr.name so they match exactly; manual
+     * instalments match when the accountant names them after the milestone.
+     * No fuzzy "only one open → close it" guess: completing the WRONG phase
+     * is worse than leaving it for manual closure.
+     *
+     * Guards (every one keeps the money write sacred):
+     *   - Whole body in try/catch(\Throwable) → no workflow-side error ever
+     *     rolls back the receipt.
+     *   - Hold read FRESH (never a cached relation) → a held project can't be
+     *     advanced from the ledger even if its status was hydrated pre-hold.
+     *   - FULL receipt only → a partial receipt (received_amount < amount) is a
+     *     first-class state; the phase stays open until the balance lands.
+     *   - UNIQUE match only → if a label matches >1 open financial task (a
+     *     re-applied template, or a rework that inherits the TSR name), close
+     *     none and report() for manual resolution rather than fanning out.
+     */
+    public function closeMatchingFinancialTask(): void
+    {
+        try {
+            $projectId = $this->project_id;
+            if (! $projectId) {
+                return;
+            }
+            // Fresh, unambiguous hold check — a stale cached `project` relation
+            // must not be able to defeat the guard.
+            if (Project::whereKey($projectId)->value('status') === 'hold') {
+                return;
+            }
+
+            // Only a full receipt settles the milestone. effectiveReceivedAmount
+            // falls back to `amount` when received_amount is null (the quick
+            // "mark received" button = full), so partials only arise via the
+            // form path that types a smaller received_amount.
+            if ($this->effectiveReceivedAmount() + 0.001 < (float) $this->amount) {
+                return;
+            }
+
+            $label = $this->normalizeLabel($this->label);
+            if ($label === '') {
+                return;
+            }
+
+            $tasks = WorkflowTask::query()
+                ->whereHas('workflow', fn ($q) => $q->where('project_id', $projectId))
+                ->whereIn('status', ['open', 'in_progress'])
+                ->with(['tsr', 'workflow.project'])
+                ->get()
+                ->filter(fn (WorkflowTask $t) => $t->isFinancialTask()
+                    && $this->normalizeLabel($t->tsr->name ?? $t->name) === $label)
+                ->values();
+
+            // Ambiguity defers to manual closure — never guess which phase.
+            if ($tasks->count() > 1) {
+                report(new \RuntimeException(
+                    "Payment #{$this->id} ('{$this->label}') matched {$tasks->count()} open "
+                    . "financial tasks in project {$projectId}; auto-close skipped for manual resolution."
+                ));
+                return;
+            }
+
+            $task = $tasks->first();
+            if (! $task) {
+                return;
+            }
+
+            // Complete FIRST: it throws on a held project / a phase with open
+            // subtasks (both guarded/rare here) — completing before stamping
+            // employee_status means a throw leaves NO half-applied state. Once
+            // the phase is done, mark the accountant's part done too (quietly:
+            // status is already 'done', so no "ready to close" ping fires).
+            $task->complete();
+            if ($task->employee_status !== 'done') {
+                $task->employee_status = 'done';
+                $task->saveQuietly();
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    private function normalizeLabel(?string $value): string
+    {
+        return trim(preg_replace('/\s+/', ' ', mb_strtolower((string) $value)));
+    }
+
     public function project(): BelongsTo
     {
         return $this->belongsTo(Project::class);
