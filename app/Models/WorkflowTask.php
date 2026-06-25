@@ -407,12 +407,26 @@ class WorkflowTask extends Model
         // wedges everything downstream of it in `locked`.
         $settled = ['done', 'skipped'];
 
+        // Explicit DAG (template-wired prerequisites). A `skipped` prerequisite
+        // is TRANSPARENT, not "settled": the dependent inherits the skipped
+        // task's OWN prerequisites instead of treating it as cleared. So
+        // disabling a task in the middle of a DAG does NOT open its successors
+        // immediately — they still wait for the real work above the disabled
+        // task to be approved (done). See prerequisitesClear().
         if ($this->prerequisites()->exists()) {
-            return ! $this->prerequisites()->whereNotIn('status', $settled)->exists();
+            return $this->prerequisitesClear($this->prerequisites()->get());
         }
 
+        // A `skipped` task is TRANSPARENT to the chain: readiness looks THROUGH
+        // it to the nearest real predecessor. Without whereNotIn('skipped'),
+        // disabling a still-locked future task would make the row after it
+        // immediately "ready" (its previous = the skipped row, which counts as
+        // settled) and open ahead of the actual current work. Skipping over
+        // skipped rows means the next row only opens when its real predecessor
+        // is done — exactly the "open the one after the disabled task" behaviour.
         $previous = static::where('workflow_id', $this->workflow_id)
             ->where('id', '!=', $this->id)
+            ->whereNotIn('status', ['skipped'])
             ->where(function ($q) {
                 $q->where('order', '<', $this->order)
                   ->orWhere(function ($q) {
@@ -424,6 +438,36 @@ class WorkflowTask extends Model
             ->first();
 
         return ! $previous || in_array($previous->status, $settled, true);
+    }
+
+    /**
+     * DAG readiness: every prerequisite must be CLEARED. A `done` prereq clears.
+     * A `skipped` prereq is TRANSPARENT — we recurse into ITS prerequisites, so
+     * a disabled task hands its gate to the dependent rather than acting as a
+     * free pass. Any locked/open/in_progress prereq blocks. `$seen` guards
+     * against dependency cycles.
+     */
+    protected function prerequisitesClear($prereqs, array $seen = []): bool
+    {
+        foreach ($prereqs as $p) {
+            if ($p->status === 'done') {
+                continue;
+            }
+            if ($p->status === 'skipped') {
+                if (in_array($p->id, $seen, true)) {
+                    continue;
+                }
+                $seen[] = $p->id;
+                if (! $this->prerequisitesClear($p->prerequisites()->get(), $seen)) {
+                    return false;
+                }
+                continue;
+            }
+
+            return false; // locked / open / in_progress prerequisite still pending
+        }
+
+        return true;
     }
 
     /**
@@ -706,5 +750,88 @@ class WorkflowTask extends Model
 
             $this->workflow?->refreshCompletion();
         });
+    }
+
+    /**
+     * Disable this task for THIS project only — a per-workflow "skip" that
+     * never touches the source template (templates live in their own tables).
+     * The task drops out of the flow, the scheduler queue, and the coordination
+     * board (all of which already treat `skipped` as settled), and the cascade
+     * opens whatever comes next: isReady() looks THROUGH skipped rows to the
+     * nearest real predecessor, so the row after this one opens only once its
+     * actual predecessor is done — never prematurely.
+     *
+     * A phase that owns subtasks disables its (unsettled) subtasks too — they
+     * ARE the work. Already-settled rows (done/skipped) are left as history.
+     * Reversible via unskip().
+     */
+    public function skip(): void
+    {
+        if (in_array($this->status, ['done', 'skipped'], true)) {
+            return;
+        }
+
+        $assignees = [$this->assigned_to];
+
+        DB::transaction(function () use (&$assignees) {
+            foreach ($this->subtasks()->whereNotIn('status', ['done', 'skipped'])->get() as $sub) {
+                $assignees[] = $sub->assigned_to;
+                $sub->status = 'skipped';
+                $sub->saveQuietly();
+            }
+
+            $this->status = 'skipped';
+            $this->saveQuietly();
+
+            // Advance the flow past the now-disabled row (same cascade shape as
+            // complete()). openIfReady() re-checks each locked sibling against
+            // its nearest non-skipped predecessor.
+            $siblings = $this->workflow?->tasks()
+                ->where('status', 'locked')
+                ->orderBy('order')
+                ->orderBy('id')
+                ->get() ?? collect();
+            foreach ($siblings as $sibling) {
+                $sibling->openIfReady();
+            }
+
+            $this->workflow?->refreshCompletion();
+        });
+
+        // Re-flow P/Q/S for everyone who lost work here — skipped rows are
+        // excluded from the queue chain, so their other tasks shift earlier.
+        foreach (array_unique(array_filter($assignees)) as $userId) {
+            TaskScheduler::fromConfig()->recomputeAssigneeQueue((int) $userId);
+        }
+    }
+
+    /**
+     * Re-enable a previously skipped task: back to `locked`, then re-evaluate.
+     * openIfReady() opens it (and its subtasks) when its predecessor is settled,
+     * otherwise it waits its turn like any locked task. The source template is,
+     * again, never involved.
+     */
+    public function unskip(): void
+    {
+        if ($this->status !== 'skipped') {
+            return;
+        }
+
+        DB::transaction(function () {
+            foreach ($this->subtasks()->where('status', 'skipped')->get() as $sub) {
+                $sub->status = 'locked';
+                $sub->saveQuietly();
+            }
+
+            $this->status = 'locked';
+            $this->saveQuietly();
+
+            $this->openIfReady();
+            $this->workflow?->refreshCompletion();
+        });
+
+        if ($this->assigned_to) {
+            TaskScheduler::fromConfig()->recomputeAssigneeQueue((int) $this->assigned_to);
+        }
     }
 }

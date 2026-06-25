@@ -156,6 +156,8 @@ Route::middleware(['auth', \App\Http\Middleware\EnsureNotBlocked::class])->group
         Route::delete('{task}',             [WorkflowTaskController::class, 'destroy'])->name('destroy');
         Route::post('{task}/start',         [WorkflowTaskController::class, 'start'])->name('start');
         Route::post('{task}/complete',      [WorkflowTaskController::class, 'complete'])->name('complete');
+        Route::post('{task}/skip',          [WorkflowTaskController::class, 'skip'])->name('skip');
+        Route::post('{task}/unskip',        [WorkflowTaskController::class, 'unskip'])->name('unskip');
         Route::put('{task}/prerequisites',  [WorkflowTaskController::class, 'syncPrerequisites'])->name('prerequisites');
         Route::post('{task}/subtasks',      [SubtaskController::class, 'store'])->name('subtasks.store');
     });
@@ -164,6 +166,8 @@ Route::middleware(['auth', \App\Http\Middleware\EnsureNotBlocked::class])->group
         Route::patch('{subtask}',          [SubtaskController::class, 'update'])->name('update');
         Route::delete('{subtask}',         [SubtaskController::class, 'destroy'])->name('destroy');
         Route::post('{subtask}/complete',  [SubtaskController::class, 'complete'])->name('complete');
+        Route::post('{subtask}/skip',      [SubtaskController::class, 'skip'])->name('skip');
+        Route::post('{subtask}/unskip',    [SubtaskController::class, 'unskip'])->name('unskip');
         Route::post('{subtask}/case-requests', [TaskCaseRequestController::class, 'storeForSubtask'])->name('case-requests.store');
     });
 });

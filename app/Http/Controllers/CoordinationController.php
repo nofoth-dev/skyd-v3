@@ -64,27 +64,38 @@ class CoordinationController extends Controller
                 continue;
             }
 
-            // Resolve the unit of work. A phase with subtasks delegates the
-            // work (and the assignment) to its subtasks; surface the open one.
+            // Resolve the unit(s) of work for the open phase. A phase with
+            // subtasks delegates the work (and the assignment) to its subtasks,
+            // and they run in PARALLEL — so surface EVERY active subtask (each
+            // independently assignable / approvable), not just the first. That's
+            // what lets admin/PM assign all of a phase's subtasks from the board.
             // If every subtask is already settled but the phase is still open
             // (e.g. auto-close was blocked), fall back to the phase itself so
             // admin/PM can still approve it — but it isn't directly assignable.
-            $unit       = $openTask;
-            $isSubtask  = false;
-            $assignable = true;
+            // A `skipped` subtask is excluded (it's disabled for this project).
+            $units = collect();
             if ($openTask->subtasks->isNotEmpty()) {
-                $openSub = $openTask->subtasks->first(fn ($s) => in_array($s->status, ['open', 'in_progress'], true));
-                if ($openSub) {
-                    $unit      = $openSub;
-                    $isSubtask = true;
+                $activeSubs = $openTask->subtasks->filter(
+                    fn ($s) => in_array($s->status, ['open', 'in_progress'], true)
+                );
+                if ($activeSubs->isNotEmpty()) {
+                    foreach ($activeSubs as $sub) {
+                        $units->push(['unit' => $sub, 'is_subtask' => true, 'assignable' => true]);
+                    }
                 } else {
-                    $assignable = false;
+                    $units->push(['unit' => $openTask, 'is_subtask' => false, 'assignable' => false]);
                 }
+            } else {
+                $units->push(['unit' => $openTask, 'is_subtask' => false, 'assignable' => true]);
             }
 
-            // Next task in line = the row right after the open phase in order.
+            // Next task in line = the first NON-disabled row after the open
+            // phase in order. Skipping over `skipped` rows means a disabled task
+            // never shows up as the upcoming work to pre-assign.
             $openIndex = $tasks->search(fn ($t) => $t->id === $openTask->id);
-            $nextTask  = $openIndex !== false ? $tasks->get($openIndex + 1) : null;
+            $nextTask  = $openIndex !== false
+                ? $tasks->slice($openIndex + 1)->first(fn ($t) => $t->status !== 'skipped')
+                : null;
 
             // Assignable units for the NEXT task — so admin/PM can PRE-ASSIGN the
             // upcoming work right here (even while it's still locked; subtasks are
@@ -116,56 +127,64 @@ class CoordinationController extends Controller
                 }
             }
 
-            // Effective reminder cadence. On a subtask the subtask TSR's cycle
-            // wins, falling back to the parent phase TSR's cycle. Null anywhere
-            // → no reminder (the ring renders muted).
-            $cycle = $isSubtask
-                ? ($unit->tsr?->notification_cycle ?? $openTask->tsr?->notification_cycle)
-                : $unit->tsr?->notification_cycle;
+            // One board row PER active unit of the open phase (every parallel
+            // subtask, or the single leaf/container). Each is judged on its own
+            // state so all of a phase's subtasks can be assigned at once.
+            foreach ($units as $u) {
+                $unit       = $u['unit'];
+                $isSubtask  = $u['is_subtask'];
+                $assignable = $u['assignable'];
 
-            // The board surfaces work that needs a MANAGER action:
-            //  - DECISION: a unit the engineer marked done (or a container phase
-            //    whose subtasks are all settled) — awaiting approve/edit/redesign.
-            //  - ASSIGNMENT: an active leaf with no owner (e.g. a just-auto-started
-            //    first task) — without this it would be stranded with no surface
-            //    to assign it. Plain in-progress, already-owned work is hidden.
-            $ready           = $unit->employee_status === 'done' || ! $assignable;
-            $needsAssignment = $assignable && $unit->assigned_to === null && $unit->employee_status !== 'done';
-            if (! $ready && ! $needsAssignment) {
-                continue;
+                // Effective reminder cadence. On a subtask the subtask TSR's cycle
+                // wins, falling back to the parent phase TSR's cycle. Null anywhere
+                // → no reminder (the ring renders muted).
+                $cycle = $isSubtask
+                    ? ($unit->tsr?->notification_cycle ?? $openTask->tsr?->notification_cycle)
+                    : $unit->tsr?->notification_cycle;
+
+                // The board surfaces work that needs a MANAGER action:
+                //  - DECISION: a unit the engineer marked done (or a container phase
+                //    whose subtasks are all settled) — awaiting approve/edit/redesign.
+                //  - ASSIGNMENT: an active leaf/subtask with no owner. Plain
+                //    in-progress, already-owned work is hidden.
+                $ready           = $unit->employee_status === 'done' || ! $assignable;
+                $needsAssignment = $assignable && $unit->assigned_to === null && $unit->employee_status !== 'done';
+                if (! $ready && ! $needsAssignment) {
+                    continue;
+                }
+
+                $rows->push([
+                    'project_id'               => $project->id,
+                    'project'                  => $project->name,
+                    'client'                   => $project->client?->name,
+                    'unit_id'                  => $unit->id,
+                    'is_subtask'               => $isSubtask,
+                    'assignable'               => $assignable,
+                    'task'                     => $unit->tsr?->name ?? $unit->name,
+                    'status'                   => $unit->status,
+                    'assigned_to'              => $unit->assigned_to !== null ? (string) $unit->assigned_to : '',
+                    'assignee_name'            => $unit->assignee?->name,
+                    'tsr_id'                   => $unit->tsr_id !== null ? (string) $unit->tsr_id : '',
+                    'coordination_sent'        => (bool) $unit->coordination_sent,
+                    'completed_at'             => optional($unit->completed_at)->format('Y-m-d'),
+                    'client_expected_finish'   => optional($unit->client_expected_finish)->format('Y-m-d H:i'),
+                    'next_task'                => $nextTask ? ($nextTask->tsr?->name ?? $nextTask->name) : null,
+                    'next_status'              => $nextTask?->status,
+                    'next_units'               => $nextUnits->all(),
+                    'notification_cycle'       => $cycle,
+                    'opened_at'                => optional($unit->opened_at)->toIso8601String(),
+                    'coordination_notified_at' => optional($unit->coordination_notified_at)->toIso8601String(),
+                    // Engineer-side progress. The reminder cycle only runs once the
+                    // engineer has marked done (ready=true), anchored on employee_done_at.
+                    // A container phase whose subtasks are all settled but is still
+                    // open (!assignable) is likewise awaiting the manager — count it
+                    // ready so it floats up and doesn't show a misleading "working" badge.
+                    'employee_status'          => $unit->employee_status,
+                    'employee_done_at'         => optional($unit->employee_done_at)->toIso8601String(),
+                    'ready'                    => $ready,
+                    'needs_assignment'         => $needsAssignment,
+                ]);
             }
-
-            $rows->push([
-                'project_id'               => $project->id,
-                'project'                  => $project->name,
-                'client'                   => $project->client?->name,
-                'unit_id'                  => $unit->id,
-                'is_subtask'               => $isSubtask,
-                'assignable'               => $assignable,
-                'task'                     => $unit->tsr?->name ?? $unit->name,
-                'status'                   => $unit->status,
-                'assigned_to'              => $unit->assigned_to !== null ? (string) $unit->assigned_to : '',
-                'assignee_name'            => $unit->assignee?->name,
-                'tsr_id'                   => $unit->tsr_id !== null ? (string) $unit->tsr_id : '',
-                'coordination_sent'        => (bool) $unit->coordination_sent,
-                'completed_at'             => optional($unit->completed_at)->format('Y-m-d'),
-                'client_expected_finish'   => optional($unit->client_expected_finish)->format('Y-m-d H:i'),
-                'next_task'                => $nextTask ? ($nextTask->tsr?->name ?? $nextTask->name) : null,
-                'next_status'              => $nextTask?->status,
-                'next_units'               => $nextUnits->all(),
-                'notification_cycle'       => $cycle,
-                'opened_at'                => optional($unit->opened_at)->toIso8601String(),
-                'coordination_notified_at' => optional($unit->coordination_notified_at)->toIso8601String(),
-                // Engineer-side progress. The reminder cycle only runs once the
-                // engineer has marked done (ready=true), anchored on employee_done_at.
-                // A container phase whose subtasks are all settled but is still
-                // open (!assignable) is likewise awaiting the manager — count it
-                // ready so it floats up and doesn't show a misleading "working" badge.
-                'employee_status'          => $unit->employee_status,
-                'employee_done_at'         => optional($unit->employee_done_at)->toIso8601String(),
-                'ready'                    => $ready,
-                'needs_assignment'         => $needsAssignment,
-            ]);
         }
 
         // Ready-to-close units (engineer finished, awaiting a manager decision)

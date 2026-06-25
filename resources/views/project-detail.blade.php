@@ -546,6 +546,19 @@
                                                         </div>
                                                     </template>
                                                     <div class="text-[10px] text-slate-500 mt-0.5 truncate" x-text="phase.assignee_name ?? '—'"></div>
+                                                    @if($canManageWorkflowStatus)
+                                                        {{-- Disable toggle (per project only — template untouched, next opens
+                                                             once the real work above is approved). --}}
+                                                        <label x-show="phase.status !== 'done'"
+                                                               class="mt-1 inline-flex items-center gap-1 text-[9px] cursor-pointer select-none"
+                                                               :class="phase.status === 'skipped' ? 'text-rose-500' : 'text-slate-400 hover:text-rose-600'"
+                                                               :title="phase.status === 'skipped' ? 'Re-enable this task in this project' : 'Disable this task for this project only — the template is untouched and the next task opens automatically'">
+                                                            <input type="checkbox" :checked="phase.status === 'skipped'"
+                                                                   @change="$event.target.checked ? skipTask(phase) : unskipTask(phase)"
+                                                                   class="h-3 w-3 rounded border-slate-300 text-rose-500 focus:ring-rose-400 focus:ring-offset-0">
+                                                            <span x-text="phase.status === 'skipped' ? 'disabled' : 'disable'"></span>
+                                                        </label>
+                                                    @endif
 
                                                     {{-- Upstream prereqs --}}
                                                     <template x-if="(phase.prerequisites ?? []).length > 0">
@@ -601,6 +614,18 @@
                                                                             <span x-text="sub.expected_hours"></span>h · auto
                                                                         </span>
                                                                     </div>
+                                                                    @if($canManageWorkflowStatus)
+                                                                        {{-- Disable this single subtask only. --}}
+                                                                        <label x-show="sub.status !== 'done'"
+                                                                               class="mt-0.5 inline-flex items-center gap-1 text-[9px] cursor-pointer select-none"
+                                                                               :class="sub.status === 'skipped' ? 'text-rose-500' : 'text-slate-400 hover:text-rose-600'"
+                                                                               :title="sub.status === 'skipped' ? 'Re-enable this subtask' : 'Disable this subtask only — the phase still finishes on its other subtasks'">
+                                                                            <input type="checkbox" :checked="sub.status === 'skipped'"
+                                                                                   @change="$event.target.checked ? skipSub(sub) : unskipSub(sub)"
+                                                                                   class="h-3 w-3 rounded border-slate-300 text-rose-500 focus:ring-rose-400 focus:ring-offset-0">
+                                                                            <span x-text="sub.status === 'skipped' ? 'disabled' : 'disable'"></span>
+                                                                        </label>
+                                                                    @endif
                                                                 </div>
                                                             </div>
                                                         </template>
@@ -713,7 +738,24 @@
                                     </div>
                                 </td>
                                 <td class="px-3 py-1.5">
-                                    <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="row.status"></span>
+                                    <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
+                                          :class="row.status === 'skipped' ? 'bg-slate-100 text-slate-400 line-through' : 'bg-slate-100 text-slate-600'"
+                                          x-text="row.status === 'skipped' ? 'disabled' : row.status"></span>
+                                    @if($canManageWorkflowStatus)
+                                        {{-- Per-project disable ("skip"): drops the task out of THIS
+                                             workflow only — the source template is untouched, and the
+                                             cascade opens whatever comes next. Reversible. --}}
+                                        <div class="mt-1 leading-none">
+                                            <button x-show="row.status !== 'skipped' && row.status !== 'done'"
+                                                    @click="skipTask(row)" :disabled="row._saving"
+                                                    class="text-[10px] text-slate-400 hover:text-rose-600 hover:underline disabled:opacity-50"
+                                                    title="Disable this task for this project only. Doesn't touch the template; the next task opens automatically.">disable</button>
+                                            <button x-show="row.status === 'skipped'"
+                                                    @click="unskipTask(row)" :disabled="row._saving"
+                                                    class="text-[10px] text-emerald-600 hover:text-emerald-700 hover:underline disabled:opacity-50"
+                                                    title="Re-enable this task in this project.">enable</button>
+                                        </div>
+                                    @endif
                                 </td>
                                 <td class="px-3 py-1.5">
                                     @if($canManageWorkflowStatus)
@@ -899,7 +941,21 @@
                                                   x-text="sub.case"></span>
                                         </td>
                                         <td class="px-3 py-1.5">
-                                            <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide bg-slate-100 text-slate-600" x-text="sub.status"></span>
+                                            <span class="inline-block px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wide"
+                                                  :class="sub.status === 'skipped' ? 'bg-slate-100 text-slate-400 line-through' : 'bg-slate-100 text-slate-600'"
+                                                  x-text="sub.status === 'skipped' ? 'disabled' : sub.status"></span>
+                                            @if($canManageWorkflowStatus)
+                                                <div class="mt-1 leading-none">
+                                                    <button x-show="sub.status !== 'skipped' && sub.status !== 'done'"
+                                                            @click="skipSub(sub)" :disabled="sub._saving"
+                                                            class="text-[10px] text-slate-400 hover:text-rose-600 hover:underline disabled:opacity-50"
+                                                            title="Disable this subtask only — the phase still finishes on its other subtasks.">disable</button>
+                                                    <button x-show="sub.status === 'skipped'"
+                                                            @click="unskipSub(sub)" :disabled="sub._saving"
+                                                            class="text-[10px] text-emerald-600 hover:text-emerald-700 hover:underline disabled:opacity-50"
+                                                            title="Re-enable this subtask.">enable</button>
+                                                </div>
+                                            @endif
                                         </td>
                                         <td class="px-3 py-1.5">
                                             @if($canManageWorkflowStatus)
@@ -1469,6 +1525,71 @@
                     // so the row shows the recomputed values, not a stale factor.
                     if (field === 'case') location.reload();
                 } catch (e) { toast(e.message, "error"); } finally { row._saving = false; }
+            },
+
+            // Per-project disable. Skipping cascades (the next task opens, a
+            // phase's subtasks are disabled too) so we reload to reflect the new
+            // flow state — same approach as a case change.
+            async skipTask(row) {
+                if (!await confirmAction({
+                    title: 'Disable this task?',
+                    message: `“${row.tsr_name || row.name}” will be skipped in THIS project only — the template is untouched, and the next task opens automatically.`,
+                    confirmText: 'Disable',
+                })) return;
+                row._saving = true;
+                try {
+                    const res = await fetch(`/tasks/${row.id}/skip`, {
+                        method: 'POST',
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.message || 'Could not disable the task'); }
+                    toast('Task disabled for this project', 'success');
+                    location.reload();
+                } catch (e) { toast(e.message, 'error'); row._saving = false; }
+            },
+            async unskipTask(row) {
+                row._saving = true;
+                try {
+                    const res = await fetch(`/tasks/${row.id}/unskip`, {
+                        method: 'POST',
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.message || 'Could not re-enable the task'); }
+                    toast('Task re-enabled', 'success');
+                    location.reload();
+                } catch (e) { toast(e.message, 'error'); row._saving = false; }
+            },
+
+            // Per-project disable of a SINGLE subtask. The phase keeps going on
+            // its other subtasks; reload to reflect the new state + queue.
+            async skipSub(sub) {
+                if (!await confirmAction({
+                    title: 'Disable this subtask?',
+                    message: `“${sub.name}” will be skipped in THIS project only. The phase still finishes on its other subtasks.`,
+                    confirmText: 'Disable',
+                })) return;
+                sub._saving = true;
+                try {
+                    const res = await fetch(`/subtasks/${sub.id}/skip`, {
+                        method: 'POST',
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.message || 'Could not disable the subtask'); }
+                    toast('Subtask disabled', 'success');
+                    location.reload();
+                } catch (e) { toast(e.message, 'error'); sub._saving = false; }
+            },
+            async unskipSub(sub) {
+                sub._saving = true;
+                try {
+                    const res = await fetch(`/subtasks/${sub.id}/unskip`, {
+                        method: 'POST',
+                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrf() },
+                    });
+                    if (!res.ok) { const b = await res.json().catch(() => ({})); throw new Error(b.message || 'Could not re-enable the subtask'); }
+                    toast('Subtask re-enabled', 'success');
+                    location.reload();
+                } catch (e) { toast(e.message, 'error'); sub._saving = false; }
             },
             async saveSub(sub, field) {
                 const previous = sub[field];

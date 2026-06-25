@@ -179,4 +179,26 @@ class SubtaskController extends Controller
 
         return response()->json(null, 204);
     }
+
+    /** Disable ("skip") a single subtask for this project only. admin/PM only. */
+    public function skip(Subtask $subtask): JsonResponse
+    {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin/PM can disable subtasks.');
+        }
+        $subtask->skip();
+
+        return response()->json($subtask->fresh());
+    }
+
+    /** Re-enable a previously disabled subtask. admin/PM only. */
+    public function unskip(Subtask $subtask): JsonResponse
+    {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin/PM can re-enable subtasks.');
+        }
+        $subtask->unskip();
+
+        return response()->json($subtask->fresh());
+    }
 }

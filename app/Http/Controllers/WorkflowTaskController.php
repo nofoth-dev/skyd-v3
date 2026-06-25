@@ -236,6 +236,41 @@ class WorkflowTaskController extends Controller
         return response()->json($task->fresh()->load(['subtasks', 'dependents']));
     }
 
+    /**
+     * Disable ("skip") a task for this project only — never touches the source
+     * template. The cascade opens whatever comes next. admin/PM only.
+     */
+    public function skip(WorkflowTask $task): JsonResponse
+    {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin/PM can change the workflow status.');
+        }
+
+        try {
+            $task->skip();
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($task->fresh()->load(['subtasks', 'dependents']));
+    }
+
+    /** Re-enable a previously disabled task. admin/PM only. */
+    public function unskip(WorkflowTask $task): JsonResponse
+    {
+        if (! $this->canManageWorkflow()) {
+            throw new AuthorizationException('Only admin/PM can change the workflow status.');
+        }
+
+        try {
+            $task->unskip();
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response()->json($task->fresh()->load(['subtasks', 'dependents']));
+    }
+
     public function syncPrerequisites(Request $request, WorkflowTask $task): JsonResponse
     {
         if (! $this->canManageWorkflow()) {

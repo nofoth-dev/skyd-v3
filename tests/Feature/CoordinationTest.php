@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Project;
+use App\Models\Subtask;
 use App\Models\Tsr;
 use App\Models\User;
 use App\Models\Workflow;
@@ -110,6 +111,48 @@ test('the next task is offered as a single assignable unit when it has no subtas
     expect($row['next_units'])->toHaveCount(1);
     expect($row['next_units'][0]['unit_id'])->toBe($f['b']->id);
     expect($row['next_units'][0]['is_subtask'])->toBeFalse();
+});
+
+/** A live project whose CURRENT open phase owns $n parallel subtasks (all open, unassigned). */
+function phaseWithOpenSubtasks(int $n = 3): array
+{
+    $client  = ClientModel::create(['name' => 'Acme']);
+    $project = Project::create(['client_id' => $client->id, 'name' => 'Multi P', 'status' => 'in_progress', 'lod' => '300', 'area' => 400, 'priority' => 'standard']);
+    $tsr     = Tsr::create(['name' => 'Phase', 'kind' => 'main', 'method' => 'waterfall', 'expect_hours' => 9, 'case' => 'Normal']);
+    $workflow = Workflow::create(['project_id' => $project->id, 'name' => 'W', 'status' => 'pending']);
+    $phase   = WorkflowTask::create(['workflow_id' => $workflow->id, 'name' => 'Phase', 'tsr_id' => $tsr->id, 'order' => 0, 'case' => 'Normal']);
+
+    $subs = [];
+    for ($i = 1; $i <= $n; $i++) {
+        $subs[$i] = Subtask::create(['task_id' => $phase->id, 'tsr_id' => $tsr->id, 'name' => "S{$i}", 'order' => $i, 'case' => 'Normal', 'status' => 'locked']);
+    }
+    $workflow->refresh()->start(); // opens the phase → opens every subtask in parallel
+
+    return compact('project', 'workflow', 'phase', 'subs');
+}
+
+test('a phase with multiple parallel subtasks surfaces ALL of them for assignment (not just the first)', function () {
+    $f = phaseWithOpenSubtasks(3);
+
+    $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    $projectRows = collect($rows)->where('project', 'Multi P')->values();
+
+    expect($projectRows)->toHaveCount(3); // the bug: only 1 used to show
+    expect($projectRows->pluck('unit_id')->all())
+        ->toContain($f['subs'][1]->id)->toContain($f['subs'][2]->id)->toContain($f['subs'][3]->id);
+    expect($projectRows->every(fn ($r) => $r['is_subtask'] && $r['needs_assignment']))->toBeTrue();
+});
+
+test('a disabled subtask drops off the board; its siblings still show', function () {
+    $f = phaseWithOpenSubtasks(3);
+    $f['subs'][2]->fresh()->skip(); // disable one subtask
+
+    $rows = $this->actingAs(coordAdmin())->get('/coordination')->assertOk()->viewData('rows');
+    $ids  = collect($rows)->where('project', 'Multi P')->pluck('unit_id')->all();
+
+    expect($ids)->toHaveCount(2);
+    expect($ids)->toContain($f['subs'][1]->id)->toContain($f['subs'][3]->id);
+    expect($ids)->not->toContain($f['subs'][2]->id); // the disabled one is gone
 });
 
 test('a next task with subtasks offers its CHILDREN for assignment, never the parent phase', function () {

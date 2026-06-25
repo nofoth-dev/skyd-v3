@@ -213,6 +213,54 @@ class Subtask extends Model
         return true;
     }
 
+    /**
+     * Disable this single subtask for this project only. It drops out of the
+     * merged scheduler queue and stops blocking the parent phase (a `skipped`
+     * subtask is not counted among the phase's pending children), so the phase
+     * still finishes once its OTHER subtasks are done. Reversible via unskip().
+     * Hours stay parent-owned; we don't auto-close the phase here — disabling
+     * the last active subtask leaves the phase settled-and-open for the manager
+     * to approve, exactly as the coordination board already surfaces it.
+     */
+    public function skip(): void
+    {
+        if (in_array($this->status, ['done', 'skipped'], true)) {
+            return;
+        }
+        $assignee = $this->assigned_to;
+        $this->status = 'skipped';
+        $this->saveQuietly();
+
+        if ($assignee) {
+            TaskScheduler::fromConfig()->recomputeAssigneeQueue((int) $assignee);
+        }
+    }
+
+    /**
+     * Re-enable a disabled subtask. It rejoins the phase at the phase's current
+     * level: `open` if the phase is live, otherwise `locked` until the phase
+     * opens. Hours and queue re-flow for the assignee.
+     */
+    public function unskip(): void
+    {
+        if ($this->status !== 'skipped') {
+            return;
+        }
+        $parent       = $this->parent()->first();
+        $parentActive = $parent && in_array($parent->status, ['open', 'in_progress'], true);
+
+        $this->status    = $parentActive ? 'open' : 'locked';
+        $this->opened_at = $parentActive ? ($this->opened_at ?? now()) : $this->opened_at;
+        $this->saveQuietly();
+
+        if ($parentActive) {
+            $this->notifyAssignee();
+        }
+        if ($this->assigned_to) {
+            TaskScheduler::fromConfig()->recomputeAssigneeQueue((int) $this->assigned_to);
+        }
+    }
+
     public function notifyAssignee(): void
     {
         if (! $this->assigned_to || $this->status !== 'open') {
