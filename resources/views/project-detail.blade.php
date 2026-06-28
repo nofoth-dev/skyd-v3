@@ -98,9 +98,18 @@
                     $parentActualBase = ($pab = (float) ($t->tsr?->actual_hours ?? 0)) > 0 ? $pab : null;
                     $parentK          = (float) ($t->expected_hours ?? 0);
                     $subSlice         = (float) ($s->expected_hours ?? 0);
-                    $subActualBase    = ($parentActualBase !== null && $parentK > 0)
-                        ? round($parentActualBase * ($subSlice / $parentK), 4)
-                        : null;
+                    if ($parentActualBase === null) {
+                        $subActualBase = null;
+                    } elseif ($parentK > 0) {
+                        $subActualBase = round($parentActualBase * ($subSlice / $parentK), 4);
+                    } else {
+                        // Phase billed K = 0 but with a real actual_hours estimate:
+                        // split the parent actual base equally across original
+                        // subtasks (mirrors FactorCalculator::actualHoursRawForSubtask)
+                        // so Actual h matches the scheduler's non-zero Q chain.
+                        $origN = $t->subtasks->whereNull('reworked_from_id')->count();
+                        $subActualBase = $origN > 0 ? round($parentActualBase / $origN, 4) : null;
+                    }
                     return [
                         'id'                 => $s->id,
                         'name'               => $s->name,
@@ -683,8 +692,8 @@
                             <th class="px-3 py-2 text-left" title="Assignee's personal progress (informational; doesn't advance the workflow)">My status</th>
                             <th class="px-3 py-2 text-left">Assignee</th>
                             <th class="px-3 py-2 text-left">Assigned</th>
-                            <th class="px-3 py-2 text-right" title="Client-promised hours (K) = TSR base × case × priority. Editable.">Client h</th>
-                            <th class="px-3 py-2 text-right" title="Actual hours = Client h × LOD × area × employee factor. Read-only.">Actual h</th>
+                            <th class="px-3 py-2 text-right" title="Client-promised hours (K) = TSR base × priority. Editable. case, LOD and area do NOT affect this.">Client h</th>
+                            <th class="px-3 py-2 text-right" title="Actual hours = actual base × case × priority × LOD × area × employee factor. Read-only.">Actual h</th>
                             <th class="px-3 py-2 text-left">Client expec.</th>
                             <th class="px-3 py-2 text-left">Expected</th>
                             <th class="px-3 py-2 text-right" title="Delay to client: working days between P and (R || Q), shown as percentage where 1 working day = 100%.">S · Delay (client)</th>
@@ -828,7 +837,9 @@
                                     <span x-show="row.expected_hours !== null && row.expected_hours !== ''" class="text-slate-400">h</span>
                                 </td>
                                 <td class="px-3 py-1.5 text-right tabular-nums text-slate-500"
-                                    :title="`K (${row.expected_hours ?? '—'}h) × LOD·area (${lodAreaFactor.toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
+                                    :title="row.actual_base != null
+                                        ? `Actual base ${row.actual_base}h × case·priority (${(row.client_factor ?? 1).toFixed(2)}) × LOD·area (${lodAreaFactor.toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`
+                                        : `K (${row.expected_hours ?? '—'}h) × case (${(row.case_factor ?? 1).toFixed(2)}) × LOD·area (${lodAreaFactor.toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
                                     <template x-if="actualHours(row) !== null">
                                         <span><span x-text="actualHours(row)"></span>h</span>
                                     </template>

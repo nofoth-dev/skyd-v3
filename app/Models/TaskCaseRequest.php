@@ -151,6 +151,15 @@ class TaskCaseRequest extends Model
                 $rework->status     = 'in_progress';
                 $rework->started_at = now();
                 $rework->saveQuietly();
+            } else {
+                // Leaf rework: no manual "Start" anymore, so an opened leaf must
+                // auto-start exactly like openIfReady()'s leaf branch does
+                // (in_progress + started_at). openIfReady() can't do it here — it
+                // early-returns on this already-open row. (Quiet save: schedule
+                // fields don't change.)
+                $rework->status     = 'in_progress';
+                $rework->started_at = now();
+                $rework->saveQuietly();
             }
 
             // The original was delivered, so its workflow/project may already be

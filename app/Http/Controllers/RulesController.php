@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\FactorSetting;
+use App\Models\Subtask;
 use App\Models\WorkflowTask;
 use App\Services\ActivityLogger;
 use App\Services\FactorCalculator;
@@ -156,11 +157,24 @@ class RulesController extends Controller
             });
 
         $scheduler = TaskScheduler::fromConfig();
-        WorkflowTask::query()
+
+        // Container phases carry assigned_to=NULL — their subtasks hold the
+        // assignment. Union both tables so subtask-only engineers are rebuilt too.
+        $taskAssignees = WorkflowTask::query()
             ->whereNotNull('assigned_to')
             ->whereIn('status', ['locked', 'open', 'in_progress'])
             ->distinct()
-            ->pluck('assigned_to')
+            ->pluck('assigned_to');
+
+        $subtaskAssignees = Subtask::query()
+            ->whereNotNull('assigned_to')
+            ->whereIn('status', ['open', 'in_progress'])
+            ->distinct()
+            ->pluck('assigned_to');
+
+        $taskAssignees
+            ->merge($subtaskAssignees)
+            ->unique()
             ->each(fn ($uid) => $scheduler->recomputeAssigneeQueue((int) $uid));
     }
 

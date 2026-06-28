@@ -9,6 +9,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
@@ -125,11 +126,22 @@ class PaymentController extends Controller
         $frozenFields = ['amount', 'received_amount', 'vat_rate', 'currency',
                          'payment_method', 'reference_number', 'receipt_number'];
         if ($payment->received_at !== null) {
+            // Money fields use decimal:2 casts, so 100 (sent) stringifies to
+            // "100" while the stored value stringifies to "100.00". Compare
+            // those as normalised numbers to avoid a false-positive freeze on
+            // an unchanged round-trip; textual fields stay string-compared.
+            $numericFrozen = ['amount', 'received_amount', 'vat_rate'];
             $attemptingFrozenEdit = array_intersect($frozenFields, array_keys($data));
             // Allow no-op writes (same value as currently stored) — the JS
             // sometimes round-trips a field unchanged after another save.
             $actualChanges = collect($attemptingFrozenEdit)
-                ->filter(fn ($f) => (string) $data[$f] !== (string) $payment->{$f})
+                ->filter(function ($f) use ($data, $payment, $numericFrozen) {
+                    if (in_array($f, $numericFrozen, true)) {
+                        return number_format((float) $data[$f], 2, '.', '')
+                            !== number_format((float) $payment->{$f}, 2, '.', '');
+                    }
+                    return (string) $data[$f] !== (string) $payment->{$f};
+                })
                 ->all();
             if (! empty($actualChanges)) {
                 return response()->json([
@@ -139,35 +151,45 @@ class PaymentController extends Controller
             }
         }
 
-        // received_at and the audit user move together. Clearing received_at
-        // also clears the user; setting it (without an explicit audit) stamps
-        // the current user.
-        if (array_key_exists('received_at', $data)) {
-            if ($data['received_at'] === null) {
-                $data['received_by_user_id'] = null;
-            } elseif ($payment->received_at === null) {
-                $data['received_by_user_id'] = Auth::id();
-            }
-        }
-
         // Stamp who edited last for in-row audit visibility (the activity
         // log captures the diff separately below).
         if (! empty($data)) {
             $data['last_edited_by_user_id'] = Auth::id();
         }
 
-        // Snapshot pre-update so the audit log can record the diff. Limited
-        // to fields the form actually exposes — internal columns like
-        // updated_at would create noise.
+        // Fields the audit diff covers. Limited to what the form exposes —
+        // internal columns like updated_at would create noise.
         $auditedFields = [
             'amount', 'received_amount', 'currency', 'payment_method',
             'reference_number', 'receipt_number', 'vat_rate',
             'label', 'received_at', 'due_date', 'notes',
         ];
-        $before = $payment->only($auditedFields);
-        $payment->update($data);
-        $after  = $payment->fresh()->only($auditedFields);
-        $diff   = ActivityLogger::diff($before, $after);
+
+        // Lock + re-read inside a transaction so the null->received transition
+        // is decided under the lock — a concurrent double-receive can't both
+        // see received_at === null and double-fire the milestone auto-close
+        // cascade. received_by stamping mirrors the locked state.
+        $diff = DB::transaction(function () use ($payment, $data, $auditedFields) {
+            $locked = Payment::whereKey($payment->id)->lockForUpdate()->first();
+
+            // received_at and the audit user move together. Clearing
+            // received_at also clears the user; setting it (without an
+            // explicit audit) stamps the current user — decided under lock.
+            if (array_key_exists('received_at', $data)) {
+                if ($data['received_at'] === null) {
+                    $data['received_by_user_id'] = null;
+                } elseif ($locked->received_at === null) {
+                    $data['received_by_user_id'] = Auth::id();
+                }
+            }
+
+            $before = $locked->only($auditedFields);
+            $locked->update($data);
+            $after  = $locked->fresh()->only($auditedFields);
+
+            return ActivityLogger::diff($before, $after);
+        });
+
         if (! empty($diff)) {
             ActivityLogger::log('payment.update', $payment, $diff,
                 $payment->project->name . ' — ' . $payment->label);
@@ -179,6 +201,22 @@ class PaymentController extends Controller
     public function destroy(Payment $payment): JsonResponse
     {
         $this->authorizeManage();
+
+        // A received instalment is frozen — deleting it would erase a settled
+        // receipt. Reverse it with an adjustment (refund) instead.
+        if ($payment->received_at !== null) {
+            return response()->json([
+                'message' => 'This payment is received and frozen. File a refund adjustment to reverse it — received instalments can\'t be deleted.',
+            ], 422);
+        }
+
+        // Refuse if any adjustment exists: payment_adjustments cascadeOnDelete
+        // would wipe the append-only refund / discount / write_off audit trail.
+        if ($payment->adjustments()->exists()) {
+            return response()->json([
+                'message' => 'This payment has adjustments on record and can\'t be deleted — the correction trail is append-only.',
+            ], 422);
+        }
 
         // Capture label/amount BEFORE the cascade — once delete() fires the
         // row is gone and we can't reach project->name through it anymore.
@@ -200,20 +238,29 @@ class PaymentController extends Controller
     {
         $this->authorizeManage();
 
-        if ($payment->received_at === null) {
-            $payment->update([
+        // Lock the row and re-read inside a transaction so a concurrent
+        // double-receive can't both pass the null check and double-fire the
+        // milestone auto-close cascade + duplicate audit rows. Mirrors
+        // TaskCaseRequest::approve. Idempotent for the already-received case.
+        DB::transaction(function () use ($payment) {
+            $fresh = Payment::whereKey($payment->id)->lockForUpdate()->first();
+            if ($fresh === null || $fresh->received_at !== null) {
+                return;
+            }
+
+            $fresh->update([
                 'received_at'         => now(),
                 'received_by_user_id' => Auth::id(),
                 // Default to "full amount received" when marking via the
                 // quick button. Partial receipts go through the form
                 // where the accountant types received_amount explicitly.
-                'received_amount'     => $payment->received_amount ?? $payment->amount,
+                'received_amount'     => $fresh->received_amount ?? $fresh->amount,
             ]);
 
-            ActivityLogger::log('payment.mark_received', $payment, [
-                'received_at' => ['old' => null, 'new' => $payment->received_at?->toIso8601String()],
-            ], $payment->project?->name . ' — ' . $payment->label);
-        }
+            ActivityLogger::log('payment.mark_received', $fresh, [
+                'received_at' => ['old' => null, 'new' => $fresh->received_at?->toIso8601String()],
+            ], $fresh->project?->name . ' — ' . $fresh->label);
+        });
 
         return response()->json($payment->fresh()->load(['receivedBy:id,name', 'project:id,name']));
     }

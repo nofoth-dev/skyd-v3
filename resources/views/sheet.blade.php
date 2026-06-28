@@ -156,9 +156,19 @@
             // proportion its K slice bears to the parent's K (= 1/count). Null
             // when the parent TSR has no actual override → JS falls back to K.
             $parentActualBase = $parent ? $factor->actualBaseHours($parent) : null;
-            $subActualBase = ($parentActualBase !== null && (float) $parent->expected_hours > 0)
-                ? round($parentActualBase * ((float) $s->expected_hours / (float) $parent->expected_hours), 4)
-                : null;
+            $parentKForSub    = $parent ? (float) $parent->expected_hours : 0.0;
+            if ($parentActualBase === null) {
+                $subActualBase = null;
+            } elseif ($parentKForSub > 0) {
+                $subActualBase = round($parentActualBase * ((float) $s->expected_hours / $parentKForSub), 4);
+            } else {
+                // Phase billed K = 0 but with a real actual_hours estimate:
+                // split the parent actual base equally across original subtasks
+                // (mirrors FactorCalculator::actualHoursRawForSubtask) so the
+                // JS Actual h matches the scheduler's non-zero Q chain.
+                $origN = Subtask::where('task_id', $parent->id)->whereNull('reworked_from_id')->count();
+                $subActualBase = $origN > 0 ? round($parentActualBase / $origN, 4) : null;
+            }
             return [
                 'id'                     => $s->id,
                 'row_key'                => 's' . $s->id,
@@ -437,12 +447,12 @@
                         <th class="px-2 py-2 text-right font-medium">Area</th>
                         <th class="px-2 py-2 text-left font-medium">Case</th>
                         <th class="px-2 py-2 text-left font-medium bg-amber-50">J · Assigned</th>
-                        <th class="px-2 py-2 text-right font-medium bg-amber-50" title="Client-promised hours: TSR base × case × priority. LOD and area do NOT affect this — they only stretch the actual Q chain.">K · Client h</th>
-                        <th class="px-2 py-2 text-right font-medium" title="Actual hours = K × LOD × area × employee factor. Read-only.">Actual h</th>
+                        <th class="px-2 py-2 text-right font-medium bg-amber-50" title="Client-promised hours: TSR base × priority. case, LOD and area do NOT affect this — they only stretch the actual Q chain.">K · Client h</th>
+                        <th class="px-2 py-2 text-right font-medium" title="Actual hours = actual base × case × priority × LOD × area × employee factor. Read-only.">Actual h</th>
                         <th class="px-2 py-2 text-right font-medium bg-violet-50" title="KPI Point: Baseline × 4 × [1 + (Area − 400)/800] × TSR.factor × case (Normal 1.00 · Edit 0.27 · Redesign 0.79). Subtasks inherit the parent task's KPI.">O · KPI</th>
                         <th class="px-2 py-2 text-right font-medium bg-violet-50" title="Expected Time = KPI ÷ 4 (8h fallback when KPI is empty/leave).">L · Expected h</th>
                         <th class="px-2 py-2 text-left font-medium" title="Client-promised finish = assigned date + K. Fixed against LOD/area; only priority moves it.">P · Client expec.</th>
-                        <th class="px-2 py-2 text-left font-medium" title="Actual employee finish = chain start + K × LOD × area × employee factor.">Q · Expected</th>
+                        <th class="px-2 py-2 text-left font-medium" title="Actual employee finish = chain start + actual base × case × priority × LOD × area × employee factor.">Q · Expected</th>
                         <th class="px-2 py-2 text-left font-medium bg-amber-50">R · Override</th>
                         <th class="px-2 py-2 text-right font-medium" title="Delay to client: working days between P and (R || Q), shown as percentage where 1 working day = 100%.">S · Delay (client)</th>
                         <th class="px-2 py-2 text-right font-medium" title="Delay to task: (R − Q) calendar days × workday hours ÷ K. Skipped for Client Meetings or undelivered tasks.">T · Delay (task)</th>
@@ -635,11 +645,11 @@
                                 @endif
                             </td>
 
-                            {{-- Actual h: derived (K × LOD × area × employee factor). Read-only. --}}
+                            {{-- Actual h: derived (actual base × case × priority × LOD × area × employee factor). Read-only. --}}
                             <td class="px-2 py-1.5 text-right tabular-nums text-slate-500"
                                 :title="row.actual_base != null
                                     ? `Actual base ${row.actual_base}h × case·priority (${(row.client_factor ?? 1).toFixed(2)}) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`
-                                    : `K (${row.expected_hours ?? '—'}h) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
+                                    : `K (${row.expected_hours ?? '—'}h) × case (${(row.case_factor ?? 1).toFixed(2)}) × LOD·area (${(row.lod_area_factor ?? 1).toFixed(2)}) × employee (${(row.employee_hours_factor ?? 1).toFixed(2)})`">
                                 <template x-if="actualHours(row) !== null">
                                     <span><span x-text="actualHours(row)"></span>h</span>
                                 </template>

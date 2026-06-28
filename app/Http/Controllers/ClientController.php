@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\client;
+use App\Models\Payment;
+use App\Models\PaymentAdjustment;
 use App\Models\Project;
 use App\Models\WorkflowTemplate;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -147,6 +149,26 @@ class ClientController extends Controller
     public function destroy(client $client): JsonResponse
     {
         $this->authorizeManager();
+
+        // Deleting a client cascades projects → payments → payment_adjustments
+        // (all cascadeOnDelete), which would permanently destroy received money
+        // receipts and the append-only adjustment trail. Refuse the delete if any
+        // of the client's projects carries real money history.
+        $projectIds = $client->projects()->pluck('id');
+
+        $hasReceived = Payment::whereIn('project_id', $projectIds)
+            ->whereNotNull('received_at')
+            ->exists();
+        $hasAdjustments = PaymentAdjustment::whereIn(
+            'payment_id',
+            Payment::whereIn('project_id', $projectIds)->select('id')
+        )->exists();
+
+        if ($hasReceived || $hasAdjustments) {
+            return response()->json([
+                'message' => 'Cannot delete this client: one or more of their projects has received payments or payment adjustments. Money history must be preserved.',
+            ], 422);
+        }
 
         $client->delete();
 

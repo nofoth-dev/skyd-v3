@@ -266,12 +266,28 @@ class Project extends Model
                 if ($base > 0) {
                     $task->setRelation('workflow', $this->workflow);
                     $task->expected_hours = $factor->clientHours($base, $task);
-                    $task->save();
+                    // saveQuietly + explicit rebalance: the non-quiet save would
+                    // re-fire the saved-hook chain rebuild (double work with the
+                    // assignee loop below). The `updated` hook normally calls
+                    // Subtask::rebalanceFor on an expected_hours change, so do it
+                    // ourselves here to keep slices in sync.
+                    $task->saveQuietly();
+                    if ($task->subtasks()->exists()) {
+                        \App\Models\Subtask::rebalanceFor($task->id);
+                    }
                 }
             }
         }
 
-        foreach ($tasks->pluck('assigned_to')->filter()->unique() as $userId) {
+        // Re-chain every engineer with work on this project. A phase that owns
+        // subtasks is an unassigned container (assigned_to = NULL); the real
+        // assignment lives on the Subtask rows, so union both sets — otherwise
+        // engineers who only own subtasks keep stale P/Q/S after a factor change.
+        $subAssignees = \App\Models\Subtask::whereIn('task_id', $tasks->pluck('id'))
+            ->whereNotNull('assigned_to')
+            ->pluck('assigned_to');
+
+        foreach ($tasks->pluck('assigned_to')->concat($subAssignees)->filter()->unique() as $userId) {
             $scheduler->recomputeAssigneeQueue((int) $userId);
         }
     }

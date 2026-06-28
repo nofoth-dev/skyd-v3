@@ -3,10 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\Project;
-use App\Models\Subtask;
 use App\Models\Tsr;
 use App\Models\User;
-use App\Models\WorkflowTask;
+use App\Services\DelayStats;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
@@ -124,36 +123,7 @@ class StartAssignmentController extends Controller
     /** [tsrId => [userId => ['avg'=>, 'count'=>]]] — same metric as Coordination. */
     private function delayByTsrUser(): array
     {
-        $agg = [];
-        $accumulate = function ($rows) use (&$agg) {
-            foreach ($rows as $r) {
-                $key = $r->tsr_id . '|' . $r->assigned_to;
-                $agg[$key]['sum']   = ($agg[$key]['sum'] ?? 0) + (float) $r->total_delay;
-                $agg[$key]['count'] = ($agg[$key]['count'] ?? 0) + (int) $r->cnt;
-            }
-        };
-        $query = fn ($model) => $model::query()
-            ->where('status', 'done')
-            ->whereNull('reworked_from_id')
-            ->whereNotNull('assigned_to')
-            ->whereNotNull('tsr_id')
-            ->whereNotNull('delay_working_days')
-            ->selectRaw('tsr_id, assigned_to, SUM(delay_working_days) as total_delay, COUNT(*) as cnt')
-            ->groupBy('tsr_id', 'assigned_to')
-            ->get();
-        $accumulate($query(WorkflowTask::class));
-        $accumulate($query(Subtask::class));
-
-        $out = [];
-        foreach ($agg as $key => $v) {
-            [$tsrId, $userId] = explode('|', $key);
-            $out[(string) $tsrId][(string) $userId] = [
-                'avg'   => $v['count'] ? round($v['sum'] / $v['count'], 1) : null,
-                'count' => $v['count'],
-            ];
-        }
-
-        return $out;
+        return (new DelayStats)->byTsrUser();
     }
 
     private function employeePool()

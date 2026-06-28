@@ -137,8 +137,8 @@ class WorkflowTask extends Model
             }
         });
 
-        // expected_hours stores *client-promised* hours (TSR base × case × priority).
-        // LOD/area do not enter this number — they only scale the actual work
+        // expected_hours stores *client-promised* hours (TSR.expect_hours × priority).
+        // case/LOD/area do not enter this number — they only scale the actual work
         // the assignee performs, which TaskScheduler applies separately for Q.
         static::creating(function (WorkflowTask $task) {
             if ($task->tsr_id && $task->expected_hours === null) {
@@ -621,21 +621,33 @@ class WorkflowTask extends Model
         $contractValue = (float) ($project->contract_value ?? 0);
         if ($contractValue <= 0) return;
 
-        // Idempotency: skip if a payment with the same label already exists
-        // for this project (template sync / re-applied template).
+        // Idempotency fast-path: skip if a payment with the same label already
+        // exists for this project (template sync / re-applied template).
         if (\App\Models\Payment::where('project_id', $project->id)->where('label', $tsr->name)->exists()) {
             return;
         }
 
-        \App\Models\Payment::create([
-            'project_id'   => $project->id,
-            'label'        => $tsr->name,
-            'amount'       => round($contractValue * $pct / 100, 2),
-            'currency'     => $project->currency ?? 'OMR',
-            'vat_rate'     => 5,  // Oman default; accountant can adjust before receiving
-            'sort_order'   => (int) \App\Models\Payment::where('project_id', $project->id)->max('sort_order') + 1,
-            'notes'        => "Auto-generated from contract_value × {$pct}%.",
-        ]);
+        // Serialize concurrent template applies: lock the project row, then
+        // re-check existence inside the transaction so a second concurrent
+        // attempt sees the first-committed instalment and bails (a companion
+        // DB unique index on (project_id,label) is the hard backstop).
+        DB::transaction(function () use ($project, $tsr, $contractValue, $pct) {
+            \App\Models\Project::whereKey($project->id)->lockForUpdate()->first();
+
+            if (\App\Models\Payment::where('project_id', $project->id)->where('label', $tsr->name)->exists()) {
+                return;
+            }
+
+            \App\Models\Payment::create([
+                'project_id'   => $project->id,
+                'label'        => $tsr->name,
+                'amount'       => round($contractValue * $pct / 100, 2),
+                'currency'     => $project->currency ?? 'OMR',
+                'vat_rate'     => 5,  // Oman default; accountant can adjust before receiving
+                'sort_order'   => (int) \App\Models\Payment::where('project_id', $project->id)->max('sort_order') + 1,
+                'notes'        => "Auto-generated from contract_value × {$pct}%.",
+            ]);
+        });
     }
 
     /**

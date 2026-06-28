@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Subtask;
 use App\Models\WorkflowTask;
 use App\Services\TaskScheduler;
 use Illuminate\Console\Command;
@@ -29,16 +30,29 @@ class RecomputeSchedules extends Command
 
     public function handle(): int
     {
-        $scheduler = app(TaskScheduler::class);
+        // fromConfig() gives the base calendar the firm holiday mask; the bare
+        // container would auto-wire an empty-holiday calendar, ticking P through
+        // Eid / National Day for the unassigned tasks in step 2.
+        $scheduler = TaskScheduler::fromConfig();
 
         // 1) Assigned tasks — recompute each engineer's whole queue in chain
         //    order so the Q timeline links correctly. recomputeAssigneeQueue
         //    swaps in the per-engineer calendar (firm holidays + that user's
-        //    leaves) for the duration of the pass.
+        //    leaves) for the duration of the pass. Container phases carry
+        //    assigned_to=NULL — their subtasks hold the assignment, so union
+        //    both tables to catch subtask-only engineers.
         $assigneeIds = WorkflowTask::query()
             ->whereNotNull('assigned_to')
             ->distinct()
-            ->pluck('assigned_to');
+            ->pluck('assigned_to')
+            ->merge(
+                Subtask::query()
+                    ->whereNotNull('assigned_to')
+                    ->distinct()
+                    ->pluck('assigned_to')
+            )
+            ->unique()
+            ->values();
 
         foreach ($assigneeIds as $userId) {
             $scheduler->recomputeAssigneeQueue((int) $userId);

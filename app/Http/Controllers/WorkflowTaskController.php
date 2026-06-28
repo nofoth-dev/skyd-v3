@@ -113,6 +113,27 @@ class WorkflowTaskController extends Controller
 
         if ($prereqs) {
             $task->prerequisites()->sync($prereqs);
+
+            // The WorkflowTask::created hook ran openIfReady() before the DAG
+            // edges existed — the sequential fallback may have wrongly opened
+            // (and auto-started) this task, and openIfReady early-returns on
+            // non-locked rows so the wrong-open is sticky. Mirror
+            // Workflow::syncFromTemplate's relock dance: reset to locked, then
+            // re-evaluate against the real prerequisites now in place.
+            if (in_array($task->status, ['open', 'in_progress'], true)) {
+                $task->status = 'locked';
+                $task->started_at = null;
+                $task->saveQuietly();
+                // The premature open cascaded to any freshly-materialized
+                // subtasks (openIfReady promotes a container's subtasks and
+                // notifies their assignees). Re-lock those too so a held-back
+                // phase doesn't leave its deliverables prematurely active.
+                $task->subtasks()
+                    ->whereIn('status', ['open', 'in_progress'])
+                    ->update(['status' => 'locked', 'opened_at' => null, 'started_at' => null]);
+                $task->refresh();
+            }
+            $task->openIfReady();
         }
 
         return response()->json($task->load(['prerequisites', 'subtasks']), 201);

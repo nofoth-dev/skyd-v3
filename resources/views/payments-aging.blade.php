@@ -16,25 +16,53 @@
         ['key' => 'b91',     'label' => '91+ days',    'min' => 91,   'max' => null, 'tone' => 'red'],
     ];
 
-    $rows = Payment::with(['project:id,name,client_id', 'project.client:id,name'])
-        ->whereNull('received_at')
+    // Any row that still carries an outstanding balance ages: fully-unreceived
+    // instalments AND partial receipts (received_at set but received_amount <
+    // amount). Payment::isOverdue()/daysOverdue() short-circuit once received_at
+    // is set, so we compute the age inline below from due_date vs today.
+    $today = today();
+    $rows = Payment::with(['project:id,name,client_id', 'project.client:id,name', 'adjustments'])
         ->whereNotNull('due_date')
+        ->where(function ($q) {
+            $q->whereNull('received_at')
+              ->orWhereColumn('received_amount', '<', 'amount');
+        })
         ->orderBy('due_date')
         ->get()
-        ->map(function (Payment $p) {
-            $days = $p->daysOverdue();   // negative = future, positive = past
+        ->map(function (Payment $p) use ($today) {
+            // Outstanding mirrors Project::paymentTotals math per row:
+            //   billed    = amount        − Σ discount/write_off (signedBilledDelta)
+            //   received  = effectiveReceivedAmount − Σ refund   (signedReceivedDelta)
+            //   outstanding = billed − received
+            $billed   = (float) $p->amount;
+            $received = $p->effectiveReceivedAmount();
+            foreach ($p->adjustments as $a) {
+                $billed   += $a->signedBilledDelta();
+                $received += $a->signedReceivedDelta();
+            }
+            $outstanding = round($billed - $received, 2);
+
+            // Days overdue computed inline (negative = future, positive = past)
+            // so partial rows still age — daysOverdue() returns null once received.
+            $days = (int) $today->copy()->startOfDay()->diffInDays($p->due_date->copy()->startOfDay(), false);
+            $days = -$days; // diffInDays(due, false) is +ve when due is in future
+
             return [
                 'id'           => $p->id,
                 'project_id'   => $p->project?->id,
                 'project'      => $p->project?->name,
                 'client'       => $p->project?->client?->name,
                 'label'        => $p->label,
-                'amount'       => (float) $p->amount,
+                'amount'       => $outstanding,
                 'currency'     => $p->currency,
                 'due_date'     => $p->due_date?->format('Y-m-d'),
                 'days'         => $days,
             ];
-        });
+        })
+        // Adjustments (discount/write_off/refund) can settle a partial row to a
+        // zero/negative balance — drop those so they don't pad the buckets.
+        ->filter(fn ($r) => $r['amount'] > 0.0)
+        ->values();
 
     // Bucket by days. The mapping uses inclusive min/max bounds; null on
     // either end means "no lower bound" / "no upper bound".
@@ -145,7 +173,7 @@
                                             </div>
                                         </div>
                                         <div class="text-right">
-                                            <div class="text-[10px] uppercase tracking-widest text-slate-500">Amount</div>
+                                            <div class="text-[10px] uppercase tracking-widest text-slate-500">Outstanding</div>
                                             <div class="text-sm font-bold tabular-nums text-slate-800">
                                                 {{ number_format($r['amount'], 2) }} <span class="text-[10px] font-normal text-slate-400">{{ $r['currency'] }}</span>
                                             </div>

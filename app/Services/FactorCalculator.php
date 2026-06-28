@@ -139,6 +139,9 @@ class FactorCalculator
      * Actual-effort hours for a SUBTASK (no per-engineer factor), mirroring
      * {@see actualHoursRaw} but sourced from the parent phase:
      *   - parent has TSR actual_hours → (its sliced share) × case × priority × complexity
+     *     (K-proportional when parent K > 0, else an equal 1/n split of the
+     *     parent actual base — so a phase billed K = 0 still spreads its real
+     *     effort across subtasks instead of collapsing to 0)
      *   - otherwise (fallback)        → the subtask's K slice × case × complexity
      *     (the slice already folds in priority).
      * case is the SUBTASK's own (a rework subtask carries edit/redesign);
@@ -159,9 +162,22 @@ class FactorCalculator
         $parentActualBase = $this->actualBaseHours($parent);
         $parentK          = (float) ($parent->expected_hours ?? 0);
 
-        if ($parentActualBase !== null && $parentK > 0) {
-            $priorityF     = $this->priorityFactor($parent->workflow?->project?->priority ?? 'standard');
-            $subActualBase = $parentActualBase * ($slice / $parentK);
+        if ($parentActualBase !== null) {
+            $priorityF = $this->priorityFactor($parent->workflow?->project?->priority ?? 'standard');
+            // Normally the subtask's actual base is its K-proportional share of
+            // the parent's actual base. But a legitimate phase TSR can have a
+            // real actual_hours estimate while being billed K = 0 (expect_hours
+            // 0) — then slice/parentK is undefined, so split the parent actual
+            // base equally across the original subtasks (same 1/n basis as
+            // rebalanceFor; reworks excluded) instead of collapsing to 0.
+            if ($parentK > 0) {
+                $subActualBase = $parentActualBase * ($slice / $parentK);
+            } else {
+                $n = Subtask::where('task_id', $parent->id)
+                    ->whereNull('reworked_from_id')
+                    ->count();
+                $subActualBase = $n > 0 ? $parentActualBase / $n : 0.0;
+            }
             return $subActualBase * $caseF * $priorityF * $complexity;
         }
 

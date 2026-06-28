@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\PaymentAdjustment;
 use App\Models\Project;
 use App\Models\WorkflowTemplate;
 use App\Services\ProjectHoldService;
@@ -183,6 +184,12 @@ class ProjectController extends Controller
         $holdAction   = ($data['status'] ?? null) === 'hold';
         $enteringHold = $holdAction && ! $wasHold;
         $leavingHold  = $wasHold && array_key_exists('status', $data) && $newStatus !== 'hold';
+        // Re-activating the frozen rows only makes sense when the project resumes
+        // into a *live* status. Resuming straight into a terminal status
+        // (done/declined) must NOT re-open the locked tasks — that would leave a
+        // closed project with live work. In that case we only clear the hold
+        // metadata below and let the rows stay locked / settle normally.
+        $resumingActive = $leavingHold && in_array($newStatus, ['in_progress', 'waiting'], true);
 
         if ($holdAction) {
             // Reset the "expired hold already announced" flag whenever a fresh
@@ -198,7 +205,7 @@ class ProjectController extends Controller
             unset($data['hold_reason'], $data['hold_until']);
         }
 
-        DB::transaction(function () use ($project, $data, $changedKeys, $enteringHold, $leavingHold) {
+        DB::transaction(function () use ($project, $data, $changedKeys, $enteringHold, $leavingHold, $resumingActive) {
             $project->update($data);
 
             $hold = app(ProjectHoldService::class);
@@ -206,8 +213,13 @@ class ProjectController extends Controller
                 // Freeze the project's live tasks (state preserved for resume).
                 $hold->lockTasks($project);
             } elseif ($leavingHold) {
-                // Resume: restore frozen tasks and wipe the hold metadata.
-                $hold->restoreTasks($project);
+                // Resume: wipe the hold metadata regardless of target status.
+                // Only re-activate the frozen rows when resuming into a live
+                // status — for a terminal resume (done/declined) we leave the
+                // rows locked so the closed project doesn't sprout live work.
+                if ($resumingActive) {
+                    $hold->restoreTasks($project);
+                }
                 $project->update([
                     'hold_reason'      => null,
                     'hold_until'       => null,
@@ -217,7 +229,8 @@ class ProjectController extends Controller
                 // hook refuses to start the workflow under a hold, so on resume a
                 // still-pending workflow with a start_date needs starting now.
                 // Otherwise it sits pending with its first task locked forever.
-                if ($project->start_date) {
+                // Only relevant when resuming into a live status.
+                if ($resumingActive && $project->start_date) {
                     $project->workflow()->where('status', 'pending')->first()?->start();
                 }
             }
@@ -231,6 +244,22 @@ class ProjectController extends Controller
     public function destroy(Project $project): JsonResponse
     {
         $this->authorizeManager();
+
+        // Deleting a project cascades payments → payment_adjustments (both
+        // cascadeOnDelete), which would permanently destroy received money
+        // receipts and the append-only adjustment trail. Refuse the delete when
+        // the project carries any real money history.
+        $hasReceived = $project->payments()->whereNotNull('received_at')->exists();
+        $hasAdjustments = PaymentAdjustment::whereIn(
+            'payment_id',
+            $project->payments()->select('id')
+        )->exists();
+
+        if ($hasReceived || $hasAdjustments) {
+            return response()->json([
+                'message' => 'Cannot delete this project: it has received payments or payment adjustments. Money history must be preserved.',
+            ], 422);
+        }
 
         $project->delete();
 

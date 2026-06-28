@@ -64,7 +64,9 @@ test('approving an edit request spawns a new rework task and leaves the original
         ->and($rework->case)->toBe('edit')
         ->and($rework->reworked_from_id)->toBe($task->id)
         ->and($rework->assigned_to)->toBe($engineer->id)
-        ->and($rework->status)->toBe('open')
+        // A subtask-less (leaf) rework auto-starts like every other opened
+        // leaf task — it lands in_progress with started_at stamped, not 'open'.
+        ->and($rework->status)->toBe('in_progress')
         ->and($rework->name)->toBe('Arch (edit)')
         // Client h doesn't move with case: 100 × 1.0 (standard) = 100. The edit
         // shows up in Actual h / KPI, not here.

@@ -13,7 +13,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Telescope — LOCAL ONLY, never production. It's a require-dev package
+        // (prod runs `composer install --no-dev`, so the class is absent there),
+        // and it's also kept out of auto-discovery via composer.json
+        // dont-discover. The double guard (env=local AND class_exists) means
+        // this block is a hard no-op anywhere but a local dev machine.
+        if ($this->app->environment('local') && class_exists(\Laravel\Telescope\TelescopeServiceProvider::class)) {
+            $this->app->register(\Laravel\Telescope\TelescopeServiceProvider::class);
+            $this->app->register(\App\Providers\TelescopeServiceProvider::class);
+        }
     }
 
     /**

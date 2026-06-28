@@ -4,13 +4,15 @@
  * Two-stage hour model — see FactorCalculator.
  *
  *   Client hours (stored in workflow_tasks.expected_hours, shown as K · Client h):
- *       TSR.expect_hours * case * priority
- *       This is what we've promised the client. LOD/area do NOT touch it —
- *       they describe how the work is *delivered*, not what was quoted.
+ *       TSR.expect_hours * priority
+ *       This is what we've promised the client. case / LOD / area do NOT touch
+ *       it (case excluded since 2026-06-07) — they describe how the work is
+ *       *delivered*, not what was quoted.
  *
  *   Actual hours (applied at scheduling time for Q · Expected):
- *       client_hours * lod * area * employee_factor
- *       LOD/area + the per-engineer factor only stretch the real effort.
+ *       actual_base * case * priority * lod * area * employee_factor
+ *       Base is TSR.actual_hours (real-effort estimate), else K. case / LOD /
+ *       area + the per-engineer factor only stretch the real effort.
  *
  * Sourced from the "Rules" tab (2026-05-20 spec):
  *   R1 Case factor       — Edit  ≈ 27%, Redesign ≈ 79%   (avg across TSRs)

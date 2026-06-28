@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AdHocTask;
 use App\Models\client as ClientModel;
 use App\Models\Project;
+use App\Models\Subtask;
 use App\Models\TaskCaseRequest;
 use App\Models\Tsr;
 use App\Models\User;
@@ -341,7 +342,17 @@ class ReportController extends Controller
             ->get()
             ->groupBy('assigned_to');
 
-        $userIds = collect($byUser->keys())->merge($extras->keys())->unique()->all();
+        // Subtask phases are unassigned containers — the parent's KPI must be
+        // credited to the engineers who actually own its subtasks, sliced by
+        // sibling count so Σ across siblings == parent KPI (no double-count vs
+        // kpiSlice, which counts the container once). Keyed per engineer with
+        // a done/open split mirroring the main-task buckets above.
+        $subKpi = $this->subtaskKpiBuckets($range);
+
+        $userIds = collect($byUser->keys())
+            ->merge($extras->keys())
+            ->merge(array_keys($subKpi))
+            ->unique()->all();
         $users = User::whereIn('id', $userIds)->orderBy('name')->get(['id', 'name', 'role'])->keyBy('id');
 
         $rows = collect();
@@ -370,6 +381,12 @@ class ReportController extends Controller
                     $openCount++;
                 }
             }
+            if (isset($subKpi[$uid])) {
+                $doneKpi   += $subKpi[$uid]['done_kpi'];
+                $openKpi   += $subKpi[$uid]['open_kpi'];
+                $doneCount += $subKpi[$uid]['done_count'];
+                $openCount += $subKpi[$uid]['open_count'];
+            }
 
             $rows->push([
                 'id'         => (int) $uid,
@@ -384,6 +401,95 @@ class ReportController extends Controller
         }
 
         return $rows->sortByDesc('total_kpi')->values();
+    }
+
+    // ────────────────────────────────────────────────────────────────────────
+    // Subtask KPI attribution (shared by workload + employee performance)
+    // ────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Credit each engineer with their slice of any subtask-phase KPI.
+     *
+     * A phase that owns subtasks is an UNASSIGNED container — its KPI would
+     * otherwise be attributed to no engineer and vanish from the per-engineer
+     * roll-ups, even though kpiSlice/heroKpis still count it once. We hand each
+     * subtask's OWN assignee a slice of the parent phase KPI, sliced by sibling
+     * count so Σ across a phase's siblings == the parent KPI. That makes the
+     * leaderboard reconcile with the hero earned total WITHOUT double-counting
+     * (kpiSlice counts the container directly; here we redistribute the same
+     * value to the people who did the work).
+     *
+     * Slicing rules, kept provable:
+     *   - Only ORIGINAL subtasks (reworked_from_id null) are credited, sliced
+     *     by N = the parent's original-subtask count — exactly the denominator
+     *     rebalanceFor uses for hours. Σ(parentKpi / N) over the N originals ==
+     *     parentKpi. Rework subtasks are extra re-do work with no matching
+     *     parent slice, so crediting them would over-shoot the parent KPI.
+     *   - done = completed within [from, to] (earned, same as kpiSlice).
+     *   - open = open/in_progress with assigned_date in window (queue depth,
+     *     same window rule as workloadByEngineer's main tasks).
+     *
+     * @return array<int,array{done_kpi:float,open_kpi:float,done_count:int,open_count:int}>
+     */
+    private function subtaskKpiBuckets(array $range): array
+    {
+        $from = $range['from'];
+        $to   = $range['to'];
+
+        $subs = Subtask::query()
+            ->whereNotNull('assigned_to')
+            ->whereNull('reworked_from_id')
+            ->where(function ($q) use ($from, $to) {
+                $q->whereBetween('completed_at', [$from, $to])
+                  ->orWhere(function ($q2) use ($from, $to) {
+                      $q2->whereIn('status', ['open', 'in_progress'])
+                         ->whereBetween('assigned_date', [$from->toDateString(), $to->toDateString()]);
+                  });
+            })
+            ->with(['parent.tsr:id,name,expect_hours,method,factor', 'parent.workflow.project:id,area'])
+            ->get();
+
+        if ($subs->isEmpty()) {
+            return [];
+        }
+
+        // Sibling count per parent (original subtasks only) — the slice
+        // denominator. Counted across ALL of the parent's originals, not just
+        // the ones in window, so the slice value stays stable regardless of
+        // how many siblings happen to land in this period.
+        $siblingCount = Subtask::query()
+            ->whereIn('task_id', $subs->pluck('task_id')->unique())
+            ->whereNull('reworked_from_id')
+            ->selectRaw('task_id, count(*) as n')
+            ->groupBy('task_id')
+            ->pluck('n', 'task_id');
+
+        $buckets = [];
+        foreach ($subs as $sub) {
+            $parent = $sub->parent;
+            $n = (int) ($siblingCount[$sub->task_id] ?? 0);
+            if (! $parent || $n < 1) {
+                continue;
+            }
+            $parentKpi = $this->factor->kpiPoint($parent);
+            if ($parentKpi === null) {
+                continue;
+            }
+            $slice = (float) $parentKpi / $n;
+
+            $uid = (int) $sub->assigned_to;
+            $buckets[$uid] ??= ['done_kpi' => 0.0, 'open_kpi' => 0.0, 'done_count' => 0, 'open_count' => 0];
+
+            if ($sub->status === 'done') {
+                $buckets[$uid]['done_kpi'] += $slice;
+                $buckets[$uid]['done_count']++;
+            } else {
+                $buckets[$uid]['open_kpi'] += $slice;
+                $buckets[$uid]['open_count']++;
+            }
+        }
+
+        return $buckets;
     }
 
     // ────────────────────────────────────────────────────────────────────────
@@ -404,13 +510,24 @@ class ReportController extends Controller
         // Pre-aggregate workflow_tasks by client_id for speed. All count/sum
         // columns are prefixed with workflow_tasks.* because the join
         // exposes projects.status too — bare `status` would be ambiguous.
+        //
+        // Period-bounded columns honor the report's filter chip:
+        //   - `done` counts only tasks COMPLETED within [from, to].
+        //   - `overdue` counts only LIVE late work (S persists on done-but-late
+        //     rows, but a delivered-late task isn't on the open watchlist).
+        // `tasks` / `hours` stay all-time portfolio context (the catalog size
+        // per client doesn't depend on the window).
+        $from = $range['from'];
+        $to   = $range['to'];
         $taskAgg = WorkflowTask::query()
             ->join('workflows', 'workflows.id', '=', 'workflow_tasks.workflow_id')
             ->join('projects', 'projects.id', '=', 'workflows.project_id')
             ->selectRaw('projects.client_id, count(*) as tasks, sum(workflow_tasks.expected_hours) as hours, ' .
-                        'sum(case when workflow_tasks.status = "done" then 1 else 0 end) as done, ' .
-                        'sum(case when workflow_tasks.delay_working_days > 0 then 1 else 0 end) as overdue, ' .
-                        'avg(workflow_tasks.delay_working_days) as avg_delay')
+                        'sum(case when workflow_tasks.status = "done" ' .
+                        'and workflow_tasks.completed_at between ? and ? then 1 else 0 end) as done, ' .
+                        'sum(case when workflow_tasks.delay_working_days > 0 ' .
+                        'and workflow_tasks.status in ("open", "in_progress") then 1 else 0 end) as overdue, ' .
+                        'avg(workflow_tasks.delay_working_days) as avg_delay', [$from, $to])
             ->groupBy('projects.client_id')
             ->get()
             ->keyBy('client_id');
@@ -467,7 +584,10 @@ class ReportController extends Controller
             ->selectRaw('workflows.project_id as pid, '
                 . 'count(*) as total, '
                 . "sum(case when workflow_tasks.status = 'done' then 1 else 0 end) as done, "
-                . 'sum(case when workflow_tasks.delay_working_days > 0 then 1 else 0 end) as overdue, '
+                // Overdue = LIVE late work only. S persists on done-but-late
+                // tasks, but a delivered-late row isn't "overdue" on a
+                // watchlist sorted by overdue desc — it's already shipped.
+                . "sum(case when workflow_tasks.delay_working_days > 0 and workflow_tasks.status in ('open', 'in_progress') then 1 else 0 end) as overdue, "
                 . 'max(workflow_tasks.delay_working_days) as max_delay, '
                 . 'avg(workflow_tasks.delay_working_days) as avg_delay, '
                 . 'sum(workflow_tasks.expected_hours) as hours')
@@ -610,16 +730,21 @@ class ReportController extends Controller
     /**
      * Per-engineer performance roll-up.
      *
-     * One row per user who has any assigned tasks. KPI is summed only over
-     * main tasks (subtasks inherit the parent's KPI, so adding subtask rows
-     * would double-count — see CLAUDE.md). Delay metrics use the persisted
-     * `delay_working_days` field that the scheduler writes on save.
+     * One row per user who has any assigned tasks. kpi_total is the engineer's
+     * total ASSIGNED KPI this period — workflow main tasks + ad-hoc extras +
+     * their sliced share of any subtask phases. (It is deliberately NOT an
+     * earned-only figure: an in-progress task already contributes its KPI here;
+     * the earned-vs-pipeline split lives in workloadByEngineer's done/open
+     * columns.) Subtask phases are unassigned containers, so their KPI is
+     * sliced across siblings and credited to the subtask owners — sliced by
+     * sibling count so it can't double-count the container (see
+     * subtaskKpiBuckets). Delay metrics use the persisted `delay_working_days`.
      *
-     * Bounded by the report window via `updated_at` — without that bound,
-     * a multi-year-old firm dragged every task it ever assigned on every
-     * report view (tens of thousands of rows for nothing). We bound on
-     * updated_at because a task that touched any field inside the window
-     * is in scope: open work that's moving, completions, late edits.
+     * The row set is bounded by the report window via `updated_at` — without
+     * that bound, a multi-year-old firm dragged every task it ever assigned on
+     * every report view (tens of thousands of rows for nothing). A task that
+     * touched any field inside the window is in scope: open work that's moving,
+     * completions, late edits.
      */
     private function employeePerformance(array $range): array
     {
@@ -641,10 +766,16 @@ class ReportController extends Controller
             ->get()
             ->groupBy('assigned_to');
 
+        // Subtask-phase KPI sliced per assignee (computed once — the helper
+        // queries, so don't call it inside the per-user loop). Earned (done)
+        // slices fold into each engineer's KPI total below.
+        $subKpi = $this->subtaskKpiBuckets($range);
+
         $byUser = $tasks->groupBy('assigned_to');
         $userIds = array_unique(array_merge(
             $byUser->keys()->all(),
             $extrasByUser->keys()->all(),
+            array_keys($subKpi),
         ));
 
         $users = User::query()
@@ -662,8 +793,10 @@ class ReportController extends Controller
             $open = $userTasks->whereIn('status', ['open', 'in_progress']);
 
             // Workflow KPI (FactorCalculator) + ad-hoc raw KPI (manual entry
-            // on each AdHocTask row). Extras don't go through any factor
-            // math, just sum their `kpi_point` column.
+            // on each AdHocTask row) + subtask-phase slices. This is the
+            // engineer's total assigned KPI for the period (every status the
+            // updated_at window caught), NOT an earned-only figure — the
+            // earned/pipeline split is workloadByEngineer's done/open columns.
             $kpiTotal = 0.0;
             foreach ($userTasks as $t) {
                 $kpi = $this->factor->kpiPoint($t);
@@ -671,6 +804,17 @@ class ReportController extends Controller
                     $kpiTotal += (float) $kpi;
                 }
             }
+            // Subtask phases are unassigned containers — credit each subtask's
+            // OWN assignee with the parent phase KPI sliced by sibling count
+            // (Σ over siblings == parent KPI), so subtask-only engineers' work
+            // doesn't vanish. Both done and open slices count, matching the
+            // all-status assigned-KPI semantics of the main-task sum above.
+            $kpiTotal += ($subKpi[(int) $userId]['done_kpi'] ?? 0.0)
+                       + ($subKpi[(int) $userId]['open_kpi'] ?? 0.0);
+
+            // Ad-hoc extras carry a manual kpi_point and count as soon as
+            // they're logged (they're already-performed extra work), summed
+            // over the window-bounded extras set.
             $extrasKpi = 0.0;
             foreach ($userExtras as $e) {
                 if ($e->kpi_point !== null) {
